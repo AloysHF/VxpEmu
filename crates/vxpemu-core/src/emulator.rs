@@ -409,6 +409,14 @@ impl VxpMachine {
             .ok()
     }
 
+    /// Enable guest file persistence: files under `dir` load into the VFS
+    /// now and every guest write lands on disk immediately, so save data
+    /// survives across runs.
+    pub fn set_persist_dir(&mut self, dir: impl Into<std::path::PathBuf>) {
+        let dir = dir.into();
+        self.vfs.load_persisted(&dir);
+    }
+
     /// Low bound of the stack region (stack grows down from the top of RAM).
     fn stack_base(&self) -> u32 {
         self.boot_info.stack_top.saturating_sub(STACK_SIZE)

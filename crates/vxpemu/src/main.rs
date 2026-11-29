@@ -38,6 +38,11 @@ struct Args {
     #[arg(long, value_name = "FILE")]
     screenshot: Option<PathBuf>,
 
+    /// Directory where guest-created files persist across runs. Without
+    /// it the machine runs on a purely in-memory file system.
+    #[arg(long, value_name = "DIR")]
+    persist_dir: Option<PathBuf>,
+
     /// Scripted key presses as `frame:key` pairs, e.g. `30:lsk,65:ok`.
     #[arg(long, value_name = "SCHEDULE", value_delimiter = ',')]
     press: Vec<String>,
@@ -106,6 +111,9 @@ fn main() -> Result<()> {
     }
 
     let mut machine = VxpMachine::new(info)?;
+    if let Some(dir) = args.persist_dir.clone() {
+        machine.set_persist_dir(dir);
+    }
     let schedule = parse_press_schedule(&args.press)?;
 
     if let Some(frames_total) = args.exec_steps {

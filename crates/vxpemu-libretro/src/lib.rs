@@ -337,7 +337,17 @@ unsafe extern "C" fn retro_load_game(game: *const c_void) -> bool {
         }
     };
     core.content_path = Some(path);
-    match core.load(&data) {
+    let result = core.load(&data);
+    // Guest save files persist under the frontend save directory; apply
+    // after the machine exists so the VFS picks the files up before the
+    // first frame runs.
+    let save_dir = core.save_dir.clone();
+    if result.is_ok() {
+        if let (Some(machine), Some(dir)) = (core.emulator.as_mut(), save_dir) {
+            machine.set_persist_dir(dir);
+        }
+    }
+    match result {
         Ok(()) => true,
         Err(err) => {
             log::error!("loading package: {err}");

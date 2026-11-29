@@ -29,6 +29,15 @@ app name:  None
 dimension: None
 ```
 
+## Persistence
+
+`--persist-dir DIR` keeps guest-created files on disk: files under DIR
+load into the guest file system at boot and every guest write lands on
+disk immediately, so save data (high scores, settings) survives across
+runs. Without the flag the machine runs on a purely in-memory file
+system. The RetroArch core persists under the frontend save directory
+automatically.
+
 ## Headless runs
 
 ```bash
