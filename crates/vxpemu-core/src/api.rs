@@ -40,6 +40,7 @@ impl ApiBridge {
             return None;
         }
         self.slots.push(name.to_owned());
+        log::info!("api: allocated slot {} for {name:?}", self.slots.len() - 1);
         Some(slot_addr((self.slots.len() - 1) as u32))
     }
 

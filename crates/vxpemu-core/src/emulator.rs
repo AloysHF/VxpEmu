@@ -263,11 +263,16 @@ impl VxpMachine {
 
     /// Read a NUL-terminated guest byte string, capped at `max` bytes.
     fn read_guest_cstr(&self, ptr: u32, max: usize) -> String {
-        let mut out = String::new();
+        String::from_utf8_lossy(&self.read_guest_bytes(ptr, max)).into_owned()
+    }
+
+    /// Read a NUL-terminated guest byte string as raw bytes.
+    fn read_guest_bytes(&self, ptr: u32, max: usize) -> Vec<u8> {
+        let mut out = Vec::new();
         for i in 0..max {
             match self.memory.read8(ptr + i as u32) {
                 Ok(0) | Err(_) => break,
-                Ok(b) => out.push(b as char),
+                Ok(b) => out.push(b),
             }
         }
         out
@@ -299,6 +304,33 @@ impl VxpMachine {
             // clock (30 fps -> 33 ms per frame).
             "vm_get_time" => {
                 self.cpu.regs[0] = (self.frames * 33) as u32;
+                self.cpu.set_pc(self.cpu.regs[14]);
+                return ApiDispatch::Continue;
+            }
+            // Standard vsprintf(char *str, const char *format, va_list):
+            // format into the guest buffer, NUL-terminate, return the
+            // written length.
+            "vm_vsprintf" => {
+                let fmt = self.read_guest_bytes(call.r1, 1024);
+                let mut args = crate::vsprintf::GuestArgs {
+                    memory: &self.memory,
+                    ptr: call.r2,
+                    index: 0,
+                };
+                let mut strings = crate::vsprintf::GuestStrings {
+                    memory: &self.memory,
+                };
+                let mut out = Vec::new();
+                let written = crate::vsprintf::format(&fmt, &mut args, &mut strings, &mut out);
+                if self.memory.write_bytes(call.r0, &out).is_err()
+                    || self.memory.write8(call.r0 + out.len() as u32, 0).is_err()
+                {
+                    return ApiDispatch::Halt(HaltReason::Fault {
+                        addr: call.r0,
+                        kind: "vsprintf output buffer outside RAM",
+                    });
+                }
+                self.cpu.regs[0] = written as u32;
                 self.cpu.set_pc(self.cpu.regs[14]);
                 return ApiDispatch::Continue;
             }

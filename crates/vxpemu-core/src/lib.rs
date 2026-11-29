@@ -35,6 +35,7 @@ pub mod loader;
 pub mod memory;
 pub mod tags;
 pub mod vfs;
+pub mod vsprintf;
 
 pub use cpu::{ApiCall, Cpu, StepOutcome};
 pub use display::Screen;
