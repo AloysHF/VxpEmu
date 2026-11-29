@@ -1,0 +1,25 @@
+//! Error type shared by the package loader and the machine.
+
+/// Errors raised while loading or executing a `.vxp`/`.axf` package.
+#[derive(Debug, thiserror::Error)]
+pub enum VxpError {
+    /// The package does not even contain the smallest supported header.
+    #[error("package is too small to contain a valid header ({0} bytes)")]
+    TooSmall(usize),
+
+    /// Neither a regular, compressed, ELF, nor legacy `.axf` layout.
+    #[error("unsupported package format (leading bytes {0:#04x} {1:#04x})")]
+    UnsupportedFormat(u8, u8),
+
+    /// A zlib-compressed package failed to inflate.
+    #[error("zlib decompression failed: {0}")]
+    Inflate(#[from] std::io::Error),
+
+    /// The package claims a screen size outside the supported range.
+    #[error("unsupported screen resolution {0}x{1}")]
+    UnsupportedResolution(u16, u16),
+
+    /// A guest operation is not implemented by the emulator yet.
+    #[error("not implemented: {0}")]
+    NotImplemented(&'static str),
+}

@@ -1,0 +1,15 @@
+[package]
+name = "vxpemu-core"
+description.workspace = true
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+thiserror.workspace = true
+log.workspace = true
+flate2.workspace = true
+
+[dev-dependencies]
+env_logger.workspace = true
+cargo-husky = { version = "1", default-features = false, features = ["precommit-hook", "run-cargo-fmt", "run-cargo-clippy"] }

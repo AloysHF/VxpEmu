@@ -1,0 +1,39 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/vxpemu-core",
+    "crates/vxpemu",
+    "crates/vxpemu-libretro",
+]
+# The libretro buildbot runs a bare `cargo build --release --target <triple>` at
+# the repo root. Restrict the default build set to the libretro core so the CI
+# does not try to cross-compile the standalone GUI binary (minifb, which needs
+# X11/ALSA). Explicit `-p` / `--workspace` selections are unaffected.
+default-members = ["crates/vxpemu-libretro"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+description = "A Vogins VRE / MediaTek MRE (.vxp) feature-phone application emulator written in Rust"
+license = "GPL-3.0-or-later"
+
+[workspace.dependencies]
+vxpemu-core = { path = "crates/vxpemu-core" }
+anyhow = "1"              # Error handling at the frontend boundaries
+thiserror = "2"           # Error handling (custom error enums in the core)
+log = "0.4"               # Logging facade
+flate2 = "1"              # zlib stream decompression inside compressed .vxp packages
+clap = { version = "4", features = ["derive"] }  # CLI argument parsing (standalone)
+env_logger = "0.11"       # Log output to stderr (standalone)
+image = { version = "0.25", default-features = false, features = ["png"] } # Screenshot encoding (standalone)
+
+[profile.release]
+opt-level = 3
+lto = true
+strip = true
+
+# EmulatorJS static library build. panic=abort keeps wasm exception handling
+# out of the module because Binaryen's Asyncify pass rejects EH instructions.
+[profile.wasm-release]
+inherits = "release"
+panic = "abort"

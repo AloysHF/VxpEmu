@@ -1,0 +1,18 @@
+[package]
+name = "vxpemu"
+description.workspace = true
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "vxpemu"
+path = "src/main.rs"
+
+[dependencies]
+vxpemu-core.workspace = true
+anyhow.workspace = true
+log.workspace = true
+clap.workspace = true
+env_logger.workspace = true
+image.workspace = true

@@ -1,0 +1,15 @@
+[package]
+name = "vxpemu-libretro"
+description.workspace = true
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "vxpemu"
+crate-type = ["cdylib", "staticlib", "rlib"]
+path = "src/lib.rs"
+
+[dependencies]
+vxpemu-core.workspace = true
+log.workspace = true

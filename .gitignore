@@ -1,0 +1,44 @@
+# Rust
+/target
+**/*.rs.bk
+Cargo.lock
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Build artifacts
+*.o
+*.so
+*.dylib
+*.dll
+*.exe
+
+# Output directories
+out_*/
+*.log
+coverage/
+
+# Temporary files
+*.tmp
+*.temp
+
+# Site runtime fetched by the Pages deployment (CI-generated)
+site/data/
+
+# Internal project files
+.claude/
+.workbuddy/
+.codegraph/
+AGENTS.md
+tmp/
+
+# Game corpus (never commit or redistribute)
+vxp_game/
