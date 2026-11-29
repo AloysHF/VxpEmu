@@ -29,6 +29,7 @@ pub mod emulator;
 pub mod error;
 pub mod format;
 pub mod input;
+pub mod loader;
 pub mod tags;
 pub mod vfs;
 
@@ -37,4 +38,5 @@ pub use emulator::{VxpMachine, FRAME_RATE};
 pub use error::VxpError;
 pub use format::{detect_package_kind, read_package_info, PackageInfo, PackageKind};
 pub use input::VxpKey;
+pub use loader::ElfImage;
 pub use tags::TagBlock;
