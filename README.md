@@ -25,36 +25,50 @@ VxpEmu uses the `vxpemu` command, crates and libretro core identifiers.
 
 ## Status
 
-> **Experimental (version 0.1.0).** Package format detection, the compressed
-> package inflate path, and the screen/input/filesystem scaffolding are in
-> place. The ARM interpreter and the `vm_` API bridge are under active
-> development; applications do not render yet. See
-> [Game Compatibility](docs/Game-Compatibility.md) for the verification
-> criteria.
+> **Experimental (version 0.1.0).** Both package generations load and
+> execute: the ARMv5TE interpreter runs real packages through the platform
+> boot protocol, the `vm_` API bridge serves symbol resolution, file
+> system, heap, text formatting, and graphics calls, and the event loop
+> drives guest PAINT handlers — rendering actual frames (verified on an
+> MRE title drawn through `vm_graphic_fillrect`/`drawtext`). Compatibility
+> is still limited; see [Game Compatibility](docs/Game-Compatibility.md)
+> for the verification criteria.
 
 ## Features
 
 ### Implemented
 
 - **Package format detection** — regular, compressed (Gameloft-toolchain
-  zlib), and ELF `.vxp` layouts plus VRE 1.x `.axf`, with the compressed
-  inflate path
+  zlib), and ELF `.vxp` layouts plus VRE 1.x `.axf`; compressed packages
+  rebuild the firmware image from their segmented zlib streams
+- **ARMv5TE interpreter** — user-mode ARM state with data processing,
+  word/halfword/signed transfers, block transfers, multiply, the branch
+  family (B/BL/BX/BLX), and typed halts for unimplemented encodings
+- **MRE boot protocol** — segment mapping, the argument block, and the
+  R9/R0/LR register conventions
+- **`vm_` API bridge** — symbol resolution (`vm_get_sym_entry`), screen
+  geometry, time, vsprintf, GB2312→UCS-2 conversion, wstrlen, the file
+  family (open/close/read/write/getsize/mkdir over in-memory handles),
+  heap (malloc/calloc/free/realloc), and the graphics family
+  (layers, fillrect, drawtext with embedded CJK glyphs, string metrics)
+- **Event loop** — CREATE/PAINT system events drive guest handlers every
+  frame; guest timers fire on their period
+- **Rendering** — guest graphics compose into the RGB565 screen
+  framebuffer, captured headlessly as PNG
 - **Feature-phone screen model** — RGB565 framebuffer sized from the
   package tags with a 240×320 default
 - **Guest file system** — drive-letter style paths over in-memory storage
 - **Headless frontend** — the `vxpemu` binary inspects packages, runs
   deterministic frame schedules, and captures PNG screenshots
+- **Libretro core skeleton** — loads content and runs the interpreter
 
 ### Planned (Roadmap)
 
-- **ARM interpreter** — ARMv5TE user-mode execution for position-independent
-  package code
-- **`vm_` platform API bridge** — display, input, audio, files, and
-  `vm_get_sym_entry` symbol resolution
+- **Broader `vm_` surface** — the remaining graphics/canvas calls, audio,
+  input dispatch, and network services
 - **VRE 1.x (`.axf`) API bridge** — the legacy generation behind the MRE
   loader
 - **Standalone window** — the minifb desktop frontend
-- **Libretro core** — RetroArch integration with RetroPad keypad mapping
 - **Save states and guest file persistence**
 - **Audio** — MIDI and PCM playback
 - **Network services** — the platform's online features

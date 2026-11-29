@@ -37,3 +37,4 @@ pipeline as execution work lands.
 
 | # | Package | Screen | Capture | Status | Run notes | Notes |
 |---|---------|--------|---------|--------|-----------|-------|
+| 1 | 贪吃蛇 (`*1.0.5.vxp`, MRE) | 240×320 | frame 12 PNG | Boots | `--screenshot-frames 12`: cyan fill background plus CJK text drawn through `vm_graphic_drawtext` (the "failed to open data file" diagnostic — save files absent in the in-memory VFS) | Execution reaches the PAINT event loop; needs `vm_file_*` persistence to progress past the diagnostic |
