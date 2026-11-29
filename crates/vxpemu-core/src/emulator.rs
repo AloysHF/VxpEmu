@@ -292,7 +292,10 @@ impl VxpMachine {
             timers: Vec::new(),
             last_flush_buf: None,
             handles: Default::default(),
-            next_handle: 0,
+            // Handles start at 1: the guest treats a zero handle as the
+            // failure marker (CMP R0,#0 after vm_file_open drives the
+            // error screen).
+            next_handle: 1,
             sysevt_handler: None,
             keyboard_handler: None,
             pen_handler: None,
@@ -550,6 +553,20 @@ impl VxpMachine {
     /// work queue for the API bridge.
     fn dispatch_api(&mut self, call: ApiCall) -> ApiDispatch {
         let name = self.api.name_of(call.slot).unwrap_or("unknown").to_owned();
+        println!(
+            "API[{}] {} caller={:#x} r0={:#x} r1={:#x} r2={:#x} r3={:#x}",
+            self.frames, name, self.cpu.regs[14], call.r0, call.r1, call.r2, call.r3
+        );
+        let result = self.dispatch_api_impl(call, &name);
+        println!(
+            "RET[{}] {} -> r0={:#x}",
+            self.frames, name, self.cpu.regs[0]
+        );
+        result
+    }
+
+    fn dispatch_api_impl(&mut self, call: ApiCall, name: &str) -> ApiDispatch {
+        let name = name.to_owned();
 
         match name.as_str() {
             // vm_reg_sysevt_callback(VM_SYS_EVT_CB_FUNC cb) -> success.
