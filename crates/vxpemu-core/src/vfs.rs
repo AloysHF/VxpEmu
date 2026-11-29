@@ -85,10 +85,16 @@ impl Vfs {
     ///
     /// Guest paths use forward slashes and the phone file systems are
     /// case-insensitive; keys fold to lower case.
+    /// Normalize a guest path to a canonical internal key.
+    ///
+    /// Guest paths use forward slashes, the phone file systems are
+    /// case-insensitive, and the drive-letter prefix ("A:/") folds into a
+    /// plain "a" directory segment so persistence roots line up.
     fn normalize(path: &str) -> String {
         path.trim_start_matches('/')
             .replace('\\', "/")
             .to_ascii_lowercase()
+            .replacen(":/", "/", 1)
     }
 
     /// Write or overwrite a file.
@@ -114,6 +120,16 @@ impl Vfs {
     /// Delete a file, ignoring missing entries.
     pub fn remove(&mut self, path: &str) {
         self.files.remove(&Self::normalize(path));
+    }
+
+    /// Number of files currently in the VFS (diagnostics).
+    pub fn debug_count(&self) -> usize {
+        self.files.len()
+    }
+
+    /// The normalized key a guest path maps to (diagnostics).
+    pub fn debug_key(&self, path: &str) -> String {
+        Self::normalize(path)
     }
 
     /// Size of a stored file, if present.

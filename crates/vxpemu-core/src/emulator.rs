@@ -335,6 +335,11 @@ impl VxpMachine {
         &self.cpu
     }
 
+    /// Read one guest byte (diagnostic helper for the frontend).
+    pub fn cpu_regs_read8(&self, addr: u32) -> u8 {
+        self.memory.read8(addr).unwrap_or(0)
+    }
+
     /// Frames advanced since boot.
     pub fn frames(&self) -> u64 {
         self.frames
@@ -497,7 +502,9 @@ impl VxpMachine {
     /// survives across runs.
     pub fn set_persist_dir(&mut self, dir: impl Into<std::path::PathBuf>) {
         let dir = dir.into();
+        println!("PERSIST: set root {:?}", dir);
         self.vfs.load_persisted(&dir);
+        println!("PERSIST: vfs files after load = {}", self.vfs.debug_count());
     }
 
     /// Low bound of the stack region (stack grows down from the top of RAM).
@@ -543,6 +550,7 @@ impl VxpMachine {
     /// work queue for the API bridge.
     fn dispatch_api(&mut self, call: ApiCall) -> ApiDispatch {
         let name = self.api.name_of(call.slot).unwrap_or("unknown").to_owned();
+
         match name.as_str() {
             // vm_reg_sysevt_callback(VM_SYS_EVT_CB_FUNC cb) -> success.
             // The firmware drives the registered handler with the event
@@ -669,8 +677,14 @@ impl VxpMachine {
             "vm_file_open" => {
                 let path = self.read_guest_ucs2_path(call.r0, 260);
                 let mode = call.r1;
-                warn!("vm_file_open({:?}, mode={}) -> handle", path, mode);
                 let exists = self.vfs.exists(&path);
+                println!(
+                    "OPEN-D: path={:?} mode={} exists={} key={:?}",
+                    path,
+                    mode,
+                    exists,
+                    self.vfs.debug_key(&path)
+                );
                 let handle = if exists {
                     let id = self.next_handle;
                     self.next_handle += 1;
@@ -960,6 +974,17 @@ impl VxpMachine {
             // written length.
             "vm_vsprintf" => {
                 let fmt = self.read_guest_bytes(call.r1, 1024);
+                println!(
+                    "VSP: dst={:#x} fmt_ptr={:#x} fmt={:?} va={:#x} va_words={:?}",
+                    call.r0,
+                    call.r1,
+                    String::from_utf8_lossy(&fmt),
+                    call.r2,
+                    (0..6)
+                        .filter_map(|i| self.memory.read32(call.r2 + i * 4).ok())
+                        .map(|w| format!("{w:#x}"))
+                        .collect::<Vec<_>>()
+                );
                 let mut args = crate::vsprintf::GuestArgs {
                     memory: &self.memory,
                     ptr: call.r2,
