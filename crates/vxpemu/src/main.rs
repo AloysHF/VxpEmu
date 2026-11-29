@@ -22,6 +22,14 @@ struct Args {
     #[arg(long)]
     info: bool,
 
+    /// Load the machine, run this many frames headlessly, print CPU state.
+    #[arg(long, value_name = "FRAMES")]
+    exec_steps: Option<u64>,
+
+    /// Print one line per executed instruction (with --exec-steps).
+    #[arg(long)]
+    trace: bool,
+
     /// Headless run length in frames, then write the presented frame as PNG.
     #[arg(long, value_name = "FRAMES")]
     screenshot_frames: Option<u32>,
@@ -68,7 +76,7 @@ fn parse_press_schedule(specs: &[String]) -> Result<Vec<(u32, VxpKey)>> {
 }
 
 fn main() -> Result<()> {
-    env_logger::init();
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
     let args = Args::parse();
 
     let data = std::fs::read(&args.package_path)
@@ -99,6 +107,50 @@ fn main() -> Result<()> {
 
     let mut machine = VxpMachine::new(info)?;
     let schedule = parse_press_schedule(&args.press)?;
+
+    if let Some(frames_total) = args.exec_steps {
+        println!("boot:      entry {:#010x}", machine.boot_info.entry);
+        println!(
+            "layout:    data {:#010x} heap {:#010x} stack-top {:#010x} ram {} KiB",
+            machine.boot_info.data_base,
+            machine.boot_info.heap_base,
+            machine.boot_info.stack_top,
+            machine.boot_info.ram_size / 1024
+        );
+        for _ in 0..frames_total {
+            let before = machine.cpu().instructions;
+            machine.run_frame();
+            if args.trace {
+                let cpu = machine.cpu();
+                println!(
+                    "frame {} pc={:#010x} r0={:#010x} r1={:#010x} sp={:#010x} instr={}",
+                    machine.frames(),
+                    cpu.pc(),
+                    cpu.regs[0],
+                    cpu.regs[1],
+                    cpu.regs[13],
+                    cpu.instructions
+                );
+            }
+            if machine.halt().is_some() {
+                break;
+            }
+            let _ = before;
+        }
+        let cpu = machine.cpu();
+        println!(
+            "ran:       {} frames, {} instructions, pc {:#010x}",
+            machine.frames(),
+            cpu.instructions,
+            cpu.pc()
+        );
+        if let Some(halt) = machine.halt() {
+            println!("halt:      {halt:?}");
+        } else {
+            println!("halt:      none (budget exhausted)");
+        }
+        return Ok(());
+    }
 
     if let (Some(frames_total), out) = (args.screenshot_frames, args.screenshot) {
         for (frame, key) in schedule {

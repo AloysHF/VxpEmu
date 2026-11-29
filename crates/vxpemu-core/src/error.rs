@@ -23,6 +23,14 @@ pub enum VxpError {
     #[error("malformed tag block: {0}")]
     MalformedTagBlock(&'static str),
 
+    /// A guest access landed outside the RAM image.
+    #[error("memory fault: {kind} {size} bytes at {addr:#010x}")]
+    MemoryFault {
+        addr: u32,
+        size: usize,
+        kind: &'static str,
+    },
+
     /// A guest operation is not implemented by the emulator yet.
     #[error("not implemented: {0}")]
     NotImplemented(&'static str),

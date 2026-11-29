@@ -24,17 +24,20 @@
 //! [`VxpMachine::run_frame`] is a documented placeholder that keeps the
 //! screen content unchanged.
 
+pub mod cpu;
 pub mod display;
 pub mod emulator;
 pub mod error;
 pub mod format;
 pub mod input;
 pub mod loader;
+pub mod memory;
 pub mod tags;
 pub mod vfs;
 
+pub use cpu::{ApiCall, Cpu, StepOutcome};
 pub use display::Screen;
-pub use emulator::{VxpMachine, FRAME_RATE};
+pub use emulator::{BootInfo, HaltReason, VxpMachine, FRAME_RATE, INSTRUCTIONS_PER_FRAME};
 pub use error::VxpError;
 pub use format::{detect_package_kind, read_package_info, PackageInfo, PackageKind};
 pub use input::VxpKey;
