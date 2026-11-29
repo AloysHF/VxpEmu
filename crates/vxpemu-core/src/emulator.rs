@@ -292,7 +292,7 @@ impl VxpMachine {
             timers: Vec::new(),
             last_flush_buf: None,
             handles: Default::default(),
-            next_handle: 1,
+            next_handle: 0,
             sysevt_handler: None,
             keyboard_handler: None,
             pen_handler: None,
@@ -434,6 +434,7 @@ impl VxpMachine {
                     }
                     GuestEvent::Key(evt, code) => {
                         if let Some(handler) = self.keyboard_handler {
+                            println!("KEY: frame={} evt={} code={}", self.frames, evt, code);
                             self.cpu.regs[0] = evt;
                             self.cpu.regs[1] = code as u32;
                             self.cpu.set_pc(handler);
@@ -691,12 +692,14 @@ impl VxpMachine {
             }
             // vm_file_close(VMFILE handle) -> success flag.
             "vm_file_close" => {
+                println!("CLOSE: handle={}", call.r0);
                 self.handles.remove(&call.r0);
                 self.cpu.regs[0] = 1;
                 self.cpu.set_pc(self.cpu.regs[14]);
                 return ApiDispatch::Continue;
             }
-            // vm_file_read(VMFILE h, void* buf, VMINT size) -> bytes read.
+            // vm_file_read(VMFILE h, void* data, VMUINT length,
+            // VMUINT* nread) -> bytes read, also stored through nread.
             "vm_file_read" => {
                 let read = self
                     .handles
@@ -705,6 +708,9 @@ impl VxpMachine {
                 match read {
                     Some(bytes) => {
                         self.memory.write_bytes(call.r1, &bytes).ok();
+                        if call.r3 != 0 {
+                            let _ = self.memory.write32(call.r3, bytes.len() as u32);
+                        }
                         if let Some(f) = self.handles.get_mut(&call.r0) {
                             f.pos += bytes.len() as u32;
                         }
@@ -715,7 +721,9 @@ impl VxpMachine {
                 self.cpu.set_pc(self.cpu.regs[14]);
                 return ApiDispatch::Continue;
             }
-            // vm_file_write(VMFILE h, void* buf, VMINT size) -> bytes written.
+            // vm_file_write(VMFILE h, void* data, VMUINT length,
+            // VMUINT* written) -> bytes written, also stored through
+            // written.
             "vm_file_write" => {
                 let mut buf = vec![0u8; call.r2 as usize];
                 self.memory.read_bytes(call.r1, &mut buf);
@@ -728,12 +736,20 @@ impl VxpMachine {
                         buf.len() as u32
                     })
                     .unwrap_or(u32::MAX);
+                if call.r3 != 0 {
+                    let _ = self.memory.write32(call.r3, written);
+                }
                 self.cpu.regs[0] = written;
                 self.cpu.set_pc(self.cpu.regs[14]);
                 return ApiDispatch::Continue;
             }
             // vm_file_getsize(VMFILE h) -> file size in bytes.
             "vm_file_getsize" => {
+                println!(
+                    "GETSIZE: handle={} -> {:?}",
+                    call.r0,
+                    self.handles.get(&call.r0).map(|f| &f.path)
+                );
                 let size = self
                     .handles
                     .get(&call.r0)
