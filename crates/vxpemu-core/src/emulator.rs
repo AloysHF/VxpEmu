@@ -434,7 +434,6 @@ impl VxpMachine {
                     }
                     GuestEvent::Key(evt, code) => {
                         if let Some(handler) = self.keyboard_handler {
-                            println!("KEY: frame={} evt={} code={}", self.frames, evt, code);
                             self.cpu.regs[0] = evt;
                             self.cpu.regs[1] = code as u32;
                             self.cpu.set_pc(handler);
@@ -692,7 +691,6 @@ impl VxpMachine {
             }
             // vm_file_close(VMFILE handle) -> success flag.
             "vm_file_close" => {
-                println!("CLOSE: handle={}", call.r0);
                 self.handles.remove(&call.r0);
                 self.cpu.regs[0] = 1;
                 self.cpu.set_pc(self.cpu.regs[14]);
