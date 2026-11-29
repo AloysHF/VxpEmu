@@ -81,6 +81,10 @@ VxpEmu uses the `vxpemu` command, crates and libretro core identifiers.
 cargo run --release -p vxpemu -- path/to/app.vxp --info
 ```
 
+Use `--persist-dir DIR` to keep guest-created files on disk across runs
+(save data loads back at boot); the RetroArch core persists under the
+frontend save directory automatically.
+
 Headless runs and PNG captures do not open a window. The command below runs
 200 deterministic frames and saves the presented frame:
 
