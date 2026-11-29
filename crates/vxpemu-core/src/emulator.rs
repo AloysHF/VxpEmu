@@ -23,6 +23,14 @@ pub const STACK_SIZE: u32 = 128 * 1024;
 /// Heap reserved between the data segment and the stack.
 pub const HEAP_SIZE: u32 = 256 * 1024;
 
+/// Outcome of dispatching a guest call into the API bridge.
+enum ApiDispatch {
+    /// The bridge served the call; execution resumes at LR.
+    Continue,
+    /// The call needs host work; the machine halts with the reason.
+    Halt(HaltReason),
+}
+
 /// Why execution stopped; surfaced through the frontends.
 #[derive(Debug, Clone)]
 pub enum HaltReason {
@@ -34,8 +42,13 @@ pub enum HaltReason {
     },
     /// A guest access outside the RAM image.
     Fault { addr: u32, kind: &'static str },
-    /// The guest called a host API slot (bridge not wired for it yet).
-    Api(ApiCall),
+    /// The guest called a host API slot the bridge cannot serve yet.
+    ApiNotImplemented {
+        name: String,
+        slot: u32,
+        r0: u32,
+        r1: u32,
+    },
 }
 
 /// One loaded VRE/MRE application machine.
@@ -46,6 +59,7 @@ pub struct VxpMachine {
     package: PackageInfo,
     memory: Memory,
     cpu: Cpu,
+    api: crate::api::ApiBridge,
     frames: u64,
     halt: Option<HaltReason>,
     /// Guest metadata captured at load, for frontend display.
@@ -149,6 +163,7 @@ impl VxpMachine {
             package,
             memory,
             cpu,
+            api: crate::api::ApiBridge::new(),
             frames: 0,
             halt: None,
             boot_info,
@@ -234,17 +249,89 @@ impl VxpMachine {
                     });
                     break;
                 }
-                StepOutcome::Api(call) => {
-                    warn!(
-                        "halt: guest called API slot {} (r0={:#010x} r1={:#010x})",
-                        call.slot, call.r0, call.r1
-                    );
-                    self.halt = Some(HaltReason::Api(call));
-                    break;
-                }
+                StepOutcome::Api(call) => match self.dispatch_api(call) {
+                    ApiDispatch::Continue => {}
+                    ApiDispatch::Halt(reason) => {
+                        self.halt = Some(reason);
+                        break;
+                    }
+                },
             }
         }
         self.frames += 1;
+    }
+
+    /// Read a NUL-terminated guest byte string, capped at `max` bytes.
+    fn read_guest_cstr(&self, ptr: u32, max: usize) -> String {
+        let mut out = String::new();
+        for i in 0..max {
+            match self.memory.read8(ptr + i as u32) {
+                Ok(0) | Err(_) => break,
+                Ok(b) => out.push(b as char),
+            }
+        }
+        out
+    }
+
+    /// Handle a guest call into the magic API region.
+    ///
+    /// Slot 0 is the bootstrap symbol `vm_get_sym_entry`: it takes a
+    /// byte-string symbol name in R0 and returns the callable slot address
+    /// in R0, resuming at LR. Every other slot halts the machine with the
+    /// symbol name until the host implementation lands — that name is the
+    /// work queue for the API bridge.
+    fn dispatch_api(&mut self, call: ApiCall) -> ApiDispatch {
+        let name = self.api.name_of(call.slot).unwrap_or("unknown").to_owned();
+        match name.as_str() {
+            // Screen geometry queries: the guest sizes its buffers from
+            // these before drawing anything.
+            "vm_graphic_get_screen_width" => {
+                self.cpu.regs[0] = u32::from(self.screen.width());
+                self.cpu.set_pc(self.cpu.regs[14]);
+                return ApiDispatch::Continue;
+            }
+            "vm_graphic_get_screen_height" => {
+                self.cpu.regs[0] = u32::from(self.screen.height());
+                self.cpu.set_pc(self.cpu.regs[14]);
+                return ApiDispatch::Continue;
+            }
+            // Monotonic platform time in milliseconds, paced by the frame
+            // clock (30 fps -> 33 ms per frame).
+            "vm_get_time" => {
+                self.cpu.regs[0] = (self.frames * 33) as u32;
+                self.cpu.set_pc(self.cpu.regs[14]);
+                return ApiDispatch::Continue;
+            }
+            _ => {}
+        }
+        if call.slot == 0 {
+            let name = self.read_guest_cstr(call.r0, 128);
+            match self.api.resolve(&name) {
+                Some(addr) => {
+                    self.cpu.regs[0] = addr;
+                    self.cpu.set_pc(self.cpu.regs[14]);
+                    return ApiDispatch::Continue;
+                }
+                None => {
+                    warn!("vm_get_sym_entry rejected name {name:?}");
+                    return ApiDispatch::Halt(HaltReason::Fault {
+                        addr: call.r0,
+                        kind: "invalid symbol name",
+                    });
+                }
+            }
+        }
+        let name = self.api.name_of(call.slot).unwrap_or("unknown").to_owned();
+        warn!(
+            "halt: vm_ API {name:?} (slot {}) is not implemented yet (r0={:#010x} r1={:#010x})",
+            call.slot, call.r0, call.r1
+        );
+        ApiDispatch::Halt(HaltReason::ApiNotImplemented {
+            name,
+            slot: call.slot,
+            r0: call.r0,
+            r1: call.r1,
+        })
     }
 
     /// Convenience for tests: press, advance `frames_total` frames, release.

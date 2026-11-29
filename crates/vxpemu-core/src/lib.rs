@@ -24,6 +24,7 @@
 //! [`VxpMachine::run_frame`] is a documented placeholder that keeps the
 //! screen content unchanged.
 
+pub mod api;
 pub mod cpu;
 pub mod display;
 pub mod emulator;
