@@ -297,7 +297,7 @@ mod tests {
         // Build a synthetic compressed package: zlib(RO) + zlib(RW), the
         // 36-byte compress_ads_elf_info descriptor, a tag block, and the
         // offset tail.
-        let mut z = |data: &[u8]| {
+        let z = |data: &[u8]| {
             let mut e = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::best());
             e.write_all(data).unwrap();
             e.finish().unwrap()

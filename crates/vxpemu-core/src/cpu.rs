@@ -342,7 +342,7 @@ impl Cpu {
         // plus the immediate flag; masking to 3 bits keeps the dispatch
         // table aligned with the ARM reference decoding.
         match (bits >> 25) & 7 {
-            0b000 => self.data_process_or_misc(bits),
+            0b000 => self.data_process_or_misc(bits, mem),
             0b001 => self.data_process(bits),
             0b010 | 0b011 => self.load_store(bits, mem),
             0b100 => self.load_store_multiple(bits, mem),
@@ -354,7 +354,7 @@ impl Cpu {
 
     /// Quadrant 000: data processing plus the special encodings that share
     /// the space (BX, multiply, MRS/MSR, SWP, halfword transfers).
-    fn data_process_or_misc(&mut self, bits: u32) -> Result<u32, StepError> {
+    fn data_process_or_misc(&mut self, bits: u32, mem: &mut Memory) -> Result<u32, StepError> {
         // BX / BLX register: cond 0001 0010 1111 1111 1111 x001 rn
         // (BLX is the v5TE form the compilers emit for API calls).
         let masked = bits & 0x0FFF_FFD0;
@@ -368,12 +368,16 @@ impl Cpu {
             }
             return Ok(target);
         }
-        // Halfword / signed transfer: bit7 and bit4 set, bit5 set.
+        // Multiply family: bits[27:22] all zero with the 1001 tail.
+        if bits & 0x90 == 0x90 && bits >> 22 & 0x3F == 0 {
+            return self.multiply(bits);
+        }
+        // Halfword / signed transfer: bit7 and bit4 set in quadrant 000.
         if bits & 0x90 == 0x90 {
             if bits & 0x0100_0000 != 0 {
                 return Err(StepError::Unimplemented("SWP swap"));
             }
-            return Err(StepError::Unimplemented("halfword/signed load-store"));
+            return self.halfword_transfer(bits, mem);
         }
         // MRS: cond 00 0100 1 00 1111 rd 000000000000 — verified against
         // 0xE10F0000 (MRS R0, CPSR).
@@ -594,6 +598,156 @@ impl Cpu {
                 mem.write32(address, value)
             };
             store?;
+            if !pre_index || writeback {
+                self.regs[rn as usize] = final_base;
+            }
+        }
+        Ok(self.regs[15] + 4)
+    }
+
+    /// Multiply family (MUL/MLA/SMULL/UMULL/SMLAL/UMLAL), identified by
+    /// bits[27:22] all zero with the 1001 tail.
+    fn multiply(&mut self, bits: u32) -> Result<u32, StepError> {
+        let accumulate = bits >> 21 & 1 != 0;
+        let s_flag = bits >> 20 & 1 != 0;
+        let long = bits >> 23 & 1 != 0;
+        let unsigned = bits >> 22 & 1 != 0;
+        let rm = self.regs[(bits & 0xF) as usize];
+        let rs = self.regs[((bits >> 8) & 0xF) as usize];
+
+        if long {
+            let rdhi = (bits >> 16) & 0xF;
+            let rdlo = (bits >> 12) & 0xF;
+            if rdhi == 15 || rdlo == 15 || rdhi == rdlo {
+                return Err(StepError::Unimplemented(
+                    "long multiply with PC/repeated register",
+                ));
+            }
+            let product = if unsigned {
+                u64::from(rm) * u64::from(rs)
+            } else {
+                ((rm as i32 as i64) * (rs as i32 as i64)) as u64
+            };
+            let result = if accumulate {
+                let acc = (u64::from(self.regs[rdhi as usize]) << 32)
+                    | u64::from(self.regs[rdlo as usize]);
+                product.wrapping_add(acc)
+            } else {
+                product
+            };
+            self.regs[rdlo as usize] = result as u32;
+            self.regs[rdhi as usize] = (result >> 32) as u32;
+            // The S bit is UNPREDICTABLE on the long forms; leave flags.
+            if s_flag {
+                let value = (result >> 32) as u32;
+                self.cpsr = (self.cpsr & !(cpsr::N | cpsr::Z))
+                    | (value & cpsr::N)
+                    | u32::from(value == 0) << 30;
+            }
+            return Ok(self.regs[15] + 4);
+        }
+
+        let rn = self.regs[((bits >> 12) & 0xF) as usize];
+        let rd = (bits >> 16) & 0xF;
+        if rd == 15 {
+            return Err(StepError::Unimplemented("multiply with PC destination"));
+        }
+        let result = rm.wrapping_mul(rs);
+        let result = if accumulate {
+            result.wrapping_add(rn)
+        } else {
+            result
+        };
+        self.regs[rd as usize] = result;
+        if s_flag {
+            // MUL/MLA S=1: C and V are UNPREDICTABLE; update N and Z.
+            self.cpsr = (self.cpsr & !(cpsr::N | cpsr::Z))
+                | (result & cpsr::N)
+                | u32::from(result == 0) << 30;
+        }
+        Ok(self.regs[15] + 4)
+    }
+
+    /// Halfword and signed-byte/halfword transfers (bit7+bit4 set in
+    /// quadrant 000).
+    ///
+    /// Encoding table by the S (bit22) and H (bit5) flags:
+    /// - S=0, H=1: LDRH / STRH (unsigned halfword)
+    /// - S=1, H=1: LDRSH (sign-extended halfword; L=0 is UNPREDICTABLE)
+    /// - S=1, H=0: LDRSB (sign-extended byte; L=0 is UNPREDICTABLE)
+    /// - S=0, H=0: v5TE double-word LDRD/STRD
+    ///
+    /// The offset is an 8-bit immediate split around the flag fields
+    /// (immH:immL) or a bare register; P/U/W addressing matches the word
+    /// transfer decode.
+    fn halfword_transfer(&mut self, bits: u32, mem: &mut Memory) -> Result<u32, StepError> {
+        let rd = (bits >> 12) & 0xF;
+        let rn = (bits >> 16) & 0xF;
+        let load = bits >> 20 & 1 != 0;
+        let s_flag = bits >> 22 & 1 != 0;
+        let writeback = bits >> 21 & 1 != 0;
+        let up = bits >> 23 & 1 != 0;
+        let pre_index = bits >> 24 & 1 != 0;
+        let h_flag = bits >> 5 & 1 != 0;
+
+        let offset = if s_flag {
+            if bits >> 12 & 0xF != 0 {
+                return Err(StepError::Unimplemented(
+                    "halfword register form with nonzero SBZ",
+                ));
+            }
+            self.regs[(bits & 0xF) as usize]
+        } else {
+            (((bits >> 8) & 0xF) << 4) | (bits & 0xF)
+        };
+        let offset = if up { offset } else { offset.wrapping_neg() };
+
+        let base = self.reg_pc_aware(rn as u8);
+        let address = if pre_index {
+            base.wrapping_add(offset)
+        } else {
+            base
+        };
+        let final_base = if pre_index && writeback {
+            address
+        } else if !pre_index {
+            address.wrapping_add(offset)
+        } else {
+            base
+        };
+
+        // LDRD/STRD (v5TE double word) ride S=0,H=0.
+        if !s_flag && !h_flag {
+            return Err(StepError::Unimplemented("LDRD/STRD double-word transfer"));
+        }
+
+        if load {
+            let value = if !s_flag {
+                // LDRH
+                u32::from(mem.read16(address)?)
+            } else if h_flag {
+                // LDRSH: sign-extend the loaded halfword.
+                let raw = mem.read16(address)?;
+                ((raw as i16) as i32) as u32
+            } else {
+                // LDRSB: sign-extend the loaded byte.
+                let raw = mem.read8(address)?;
+                ((raw as i8) as i32) as u32
+            };
+            if !pre_index || writeback {
+                self.regs[rn as usize] = final_base;
+            }
+            if rd == 15 {
+                return Ok(value);
+            }
+            self.regs[rd as usize] = value;
+        } else {
+            if s_flag {
+                return Err(StepError::Unimplemented("signed store"));
+            }
+            // STRH
+            let value = self.regs[rd as usize] as u16;
+            mem.write16(address, value)?;
             if !pre_index || writeback {
                 self.regs[rn as usize] = final_base;
             }
