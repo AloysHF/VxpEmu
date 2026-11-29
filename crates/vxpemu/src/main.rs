@@ -86,6 +86,14 @@ fn main() -> Result<()> {
         println!("payload:   {} bytes", info.payload.len());
         println!("app name:  {:?}", info.app_name);
         println!("dimension: {:?}", info.width.zip(info.height));
+        if let Some(tags) = info.tags.as_ref() {
+            println!("tag block: offset {} ({} records)", tags.offset, tags.len());
+            if let Some(ram) = tags.ram_kb() {
+                println!("ram:       {} KiB", ram);
+            }
+        } else {
+            println!("tag block: none");
+        }
         return Ok(());
     }
 

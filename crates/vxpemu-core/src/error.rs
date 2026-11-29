@@ -19,6 +19,10 @@ pub enum VxpError {
     #[error("unsupported screen resolution {0}x{1}")]
     UnsupportedResolution(u16, u16),
 
+    /// The tag block walk ran out of bounds or hit a corrupt record.
+    #[error("malformed tag block: {0}")]
+    MalformedTagBlock(&'static str),
+
     /// A guest operation is not implemented by the emulator yet.
     #[error("not implemented: {0}")]
     NotImplemented(&'static str),

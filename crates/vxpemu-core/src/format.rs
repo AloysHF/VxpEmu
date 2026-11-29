@@ -47,6 +47,8 @@ pub struct PackageInfo {
     pub width: Option<u16>,
     /// Target screen height from the tag block, if present.
     pub height: Option<u16>,
+    /// Parsed tag block, when the package carries one.
+    pub tags: Option<Box<crate::tags::TagBlock>>,
 }
 
 impl PackageInfo {
@@ -58,6 +60,7 @@ impl PackageInfo {
             app_name: None,
             width: None,
             height: None,
+            tags: None,
         }
     }
 }
@@ -107,17 +110,22 @@ pub fn package_payload(data: &[u8], kind: PackageKind) -> Result<Vec<u8>, VxpErr
     }
 }
 
-/// Read the basic package info: layout classification plus the inflated
-/// payload. Tag-block parsing lands with the MRE loader work.
+/// Read the basic package info: layout classification, the inflated
+/// payload, and tag-block metadata when the package carries one.
 pub fn read_package_info(data: &[u8], extension: Option<&str>) -> Result<PackageInfo, VxpError> {
     let kind = detect_package_kind(data, extension)?;
     let payload = package_payload(data, kind)?;
+    let tags = crate::tags::TagBlock::parse(&payload)?;
+    let app_name = tags.as_ref().and_then(|t| t.app_name());
     Ok(PackageInfo {
         kind,
         payload,
-        app_name: None,
+        app_name,
+        // Resolution tags are not decoded yet; the machine falls back to
+        // the 240x320 default until the tag ids are calibrated on samples.
         width: None,
         height: None,
+        tags: tags.map(Box::new),
     })
 }
 

@@ -29,6 +29,7 @@ pub mod emulator;
 pub mod error;
 pub mod format;
 pub mod input;
+pub mod tags;
 pub mod vfs;
 
 pub use display::Screen;
@@ -36,3 +37,4 @@ pub use emulator::{VxpMachine, FRAME_RATE};
 pub use error::VxpError;
 pub use format::{detect_package_kind, read_package_info, PackageInfo, PackageKind};
 pub use input::VxpKey;
+pub use tags::TagBlock;

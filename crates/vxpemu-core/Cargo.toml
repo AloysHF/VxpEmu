@@ -9,6 +9,7 @@ license.workspace = true
 thiserror.workspace = true
 log.workspace = true
 flate2.workspace = true
+encoding_rs.workspace = true
 
 [dev-dependencies]
 env_logger.workspace = true

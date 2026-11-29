@@ -29,12 +29,31 @@ is the only content-level difference from the ELF `.vxp` variant.
 
 ## Tag block
 
-MRE packages carry a trailing tag block terminated by the ASCII marker
-`VDE10`. The block is a sequence of 4-byte little-endian fields describing
-the application name, package id, target resolution, RAM requirement,
-compiler type, and permissions. Parsing of individual tags lands with the
-loader work; the field layout is being cross-checked against observed
-samples (observed).
+Regular and ELF `.vxp` packages carry a tag block of `id: u32`,
+`size: u32`, `data: [u8; size]` records terminated by an `id == 0`
+record. The block starts at the little-endian u32 offset stored 12 bytes
+before end of file; the remaining 8 tail bytes are unspecified padding.
+
+Verified against samples (MRE-era packages): well-known ids observed so
+far —
+
+| id | meaning | observed content |
+|----|---------|------------------|
+| `0x01` | device/IMS string | UCS-2 text |
+| `0x04` | application name | UCS-2 or ASCII text, NUL-terminated |
+| `0x0F` | RAM requirement | u32 KiB (e.g. 500, 1024) |
+| `0x12` | numeric service string | ASCII digits |
+
+String payloads are UCS-2-LE on the vast majority of packages (the
+platform default encoding); pure-ASCII payloads are legal in GB18030 as
+well, and VxpEmu sniffs the encoding by the position of NUL bytes rather
+than trusting a charset flag.
+
+Compressed (Gameloft-toolchain) packages keep their metadata in a
+different structure: the inflated payload starts with machine code rather
+than an ELF header and the tail words do not carry the same offset, so
+the loader treats those packages as tag-less until the compressed layout
+is mapped.
 
 ## Resource section
 
