@@ -5,7 +5,7 @@
 //! loop. Frontends map host buttons onto these keys.
 
 /// A feature-phone key press event.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum VxpKey {
     Up,
     Down,
@@ -20,6 +20,24 @@ pub enum VxpKey {
     N(u8),
     Star,
     Pound,
+}
+
+impl VxpKey {
+    /// The platform key code reported to the keyboard callback.
+    pub fn code(self) -> i32 {
+        match self {
+            VxpKey::Up => -1,
+            VxpKey::Down => -2,
+            VxpKey::Left => -3,
+            VxpKey::Right => -4,
+            VxpKey::Ok => -5,
+            VxpKey::Lsk => -6,
+            VxpKey::Rsk => -7,
+            VxpKey::N(n) => 48 + i32::from(n),
+            VxpKey::Star => 42,
+            VxpKey::Pound => 35,
+        }
+    }
 }
 
 /// Keypad state: which keys are currently held down.
@@ -49,5 +67,10 @@ impl Keypad {
     /// Keys pressed since the last drain, in press order.
     pub fn drain_pressed(&mut self) -> Vec<VxpKey> {
         std::mem::take(&mut self.held)
+    }
+
+    /// Snapshot of the currently held keys.
+    pub fn held_keys(&self) -> Vec<VxpKey> {
+        self.held.clone()
     }
 }

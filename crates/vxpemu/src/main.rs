@@ -115,6 +115,7 @@ fn main() -> Result<()> {
         machine.set_persist_dir(dir);
     }
     let schedule = parse_press_schedule(&args.press)?;
+    machine.set_press_schedule(schedule);
 
     if let Some(frames_total) = args.exec_steps {
         println!("boot:      entry {:#010x}", machine.boot_info.entry);
@@ -161,12 +162,6 @@ fn main() -> Result<()> {
     }
 
     if let (Some(frames_total), out) = (args.screenshot_frames, args.screenshot) {
-        for (frame, key) in schedule {
-            if frame < frames_total {
-                machine.keypad_mut().press(key);
-                machine.tap(key, 0);
-            }
-        }
         for _ in 0..frames_total {
             machine.run_frame();
         }

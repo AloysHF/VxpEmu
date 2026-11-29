@@ -22,6 +22,28 @@ pub const INSTRUCTIONS_PER_FRAME: u64 = 200_000;
 pub const STACK_SIZE: u32 = 128 * 1024;
 
 /// System event ids (vmpromng.h).
+/// Keyboard callback event types (vmkeypad.h).
+pub mod key_evt {
+    pub const UP: u32 = 1;
+    pub const DOWN: u32 = 2;
+}
+
+/// Platform key codes (vmkeypad.h): direction and soft keys are negative,
+/// the numeric keypad uses its ASCII digit, star and pound their symbols.
+pub mod key_code {
+    pub const UP: i32 = -1;
+    pub const DOWN: i32 = -2;
+    pub const LEFT: i32 = -3;
+    pub const RIGHT: i32 = -4;
+    pub const OK: i32 = -5;
+    pub const LSK: i32 = -6;
+    pub const RSK: i32 = -7;
+    pub const CLEAR: i32 = -8;
+    pub const STAR: i32 = 42;
+    pub const POUND: i32 = 35;
+}
+
+pub mod key_code_unused_placeholder {}
 pub mod vm_msg {
     pub const PAINT: u32 = 1;
     pub const ACTIVE: u32 = 2;
@@ -66,6 +88,15 @@ fn draw_text_on(
         }
         cx += gw;
     }
+}
+
+/// One queued guest event.
+#[derive(Debug, Clone, Copy)]
+pub enum GuestEvent {
+    /// A system event (CREATE, PAINT, ...) with its parameter.
+    Sys(u32, u32),
+    /// A keyboard event: type (1 = up, 2 = down) and platform key code.
+    Key(u32, i32),
 }
 
 /// Outcome of dispatching a guest call into the API bridge.
@@ -128,6 +159,10 @@ pub struct VxpMachine {
     active_layer: usize,
     /// Whether the boot VM_MSG_CREATE has been dispatched.
     create_sent: bool,
+    /// Keys held at the end of the previous frame, for change detection.
+    last_held: std::collections::BTreeSet<VxpKey>,
+    /// Scripted key schedule: (frame, key) pairs injected as key events.
+    press_schedule: Vec<(u32, VxpKey)>,
     frames: u64,
     halt: Option<HaltReason>,
     /// Guest metadata captured at load, for frontend display.
@@ -262,6 +297,8 @@ impl VxpMachine {
             keyboard_handler: None,
             pen_handler: None,
             create_sent: false,
+            last_held: Default::default(),
+            press_schedule: Vec::new(),
             frames: 0,
             halt: None,
             boot_info,
@@ -318,37 +355,54 @@ impl VxpMachine {
             self.frames += 1;
             return;
         }
-        let _ = self.keypad.drain_pressed();
+        // Frame event model: build the event queue (scripted key presses,
+        // keyboard change detection, boot CREATE, and the per-frame PAINT),
+        // then run the guest through each event to the idle marker.
+        let now_held: std::collections::BTreeSet<VxpKey> =
+            self.keypad.held_keys().into_iter().collect();
 
-        // Firmware event pacing: VM_MSG_CREATE on the first frame after
-        // registration, then one VM_MSG_PAINT per frame. The handler
-        // returns to the idle marker, which ends the frame.
-        if let Some(handler) = self.sysevt_handler {
-            let event = if self.create_sent {
-                vm_msg::PAINT
-            } else {
+        let mut queue: std::collections::VecDeque<GuestEvent> = Default::default();
+
+        // Scripted presses scheduled for this frame: down + up pair.
+        let frame_no = self.frames as u32;
+        for (frame, key) in &self.press_schedule {
+            if *frame == frame_no {
+                queue.push_back(GuestEvent::Key(key_evt::DOWN, key.code()));
+                queue.push_back(GuestEvent::Key(key_evt::UP, key.code()));
+            }
+        }
+
+        // Keyboard change detection against the previous frame.
+        if self.keyboard_handler.is_some() {
+            for released in self.last_held.difference(&now_held) {
+                queue.push_back(GuestEvent::Key(key_evt::UP, released.code()));
+            }
+            for pressed in now_held.difference(&self.last_held) {
+                queue.push_back(GuestEvent::Key(key_evt::DOWN, pressed.code()));
+            }
+        }
+        self.last_held = now_held;
+
+        // Boot CREATE once after registration, then the per-frame PAINT.
+        if self.sysevt_handler.is_some() {
+            if !self.create_sent {
                 self.create_sent = true;
-                vm_msg::CREATE
-            };
-            self.cpu.regs[0] = event;
-            self.cpu.regs[1] = 0;
-            self.cpu.set_pc(handler);
-            self.cpu.regs[14] = IDLE_ADDR;
+                queue.push_back(GuestEvent::Sys(vm_msg::CREATE, 0));
+            }
+            queue.push_back(GuestEvent::Sys(vm_msg::PAINT, 0));
         }
 
         // Fire guest timers whose period has elapsed (33 ms per frame).
+        let mut timer_events = Vec::new();
         for timer in &mut self.timers {
             timer.2 += 33;
             if timer.2 >= timer.0 {
                 timer.2 = 0;
-                if let Some(cb) = Some(timer.1) {
-                    self.cpu.regs[0] = 0;
-                    self.cpu.set_pc(cb);
-                    self.cpu.regs[14] = IDLE_ADDR;
-                    // One callback dispatch per frame; the handler runs
-                    // within this frame's budget and returns to idle.
-                }
+                timer_events.push(timer.1);
             }
+        }
+        for cb in timer_events {
+            queue.push_back(GuestEvent::Sys(vm_msg::PAINT, cb)); // timer callback uses Sys channel
         }
 
         // Compose the primary layer into the screen framebuffer so the
@@ -361,12 +415,41 @@ impl VxpMachine {
             }
         }
 
-        for _ in 0..INSTRUCTIONS_PER_FRAME {
+        // Run the frame: each queued event is dispatched and the guest
+        // executes its handler until the idle marker; with no pending
+        // events the guest simply continues.
+        let mut budget = INSTRUCTIONS_PER_FRAME;
+        while budget > 0 {
+            if let Some(event) = queue.pop_front() {
+                match event {
+                    GuestEvent::Sys(msg, param) => {
+                        if let Some(handler) = self.sysevt_handler {
+                            self.cpu.regs[0] = msg;
+                            self.cpu.regs[1] = param;
+                            self.cpu.set_pc(handler);
+                            self.cpu.regs[14] = IDLE_ADDR;
+                        } else {
+                            continue;
+                        }
+                    }
+                    GuestEvent::Key(evt, code) => {
+                        if let Some(handler) = self.keyboard_handler {
+                            self.cpu.regs[0] = evt;
+                            self.cpu.regs[1] = code as u32;
+                            self.cpu.set_pc(handler);
+                            self.cpu.regs[14] = IDLE_ADDR;
+                        } else {
+                            continue;
+                        }
+                    }
+                }
+            }
+
             match self.cpu.step(&mut self.memory) {
                 StepOutcome::Ran => {}
                 StepOutcome::Idle => {
-                    self.frames += 1;
-                    return;
+                    budget = budget.saturating_sub(1);
+                    continue;
                 }
                 StepOutcome::Unimplemented {
                     pc,
@@ -927,6 +1010,11 @@ impl VxpMachine {
             r0: call.r0,
             r1: call.r1,
         })
+    }
+
+    /// Install the scripted key schedule for the headless frontend.
+    pub fn set_press_schedule(&mut self, schedule: Vec<(u32, VxpKey)>) {
+        self.press_schedule = schedule;
     }
 
     /// Convenience for tests: press, advance `frames_total` frames, release.
