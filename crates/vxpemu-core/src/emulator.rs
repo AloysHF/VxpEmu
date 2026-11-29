@@ -60,10 +60,20 @@ pub struct VxpMachine {
     memory: Memory,
     cpu: Cpu,
     api: crate::api::ApiBridge,
+    /// Open guest file handles: id -> path with a read/write cursor.
+    handles: std::collections::BTreeMap<u32, OpenFile>,
+    next_handle: u32,
     frames: u64,
     halt: Option<HaltReason>,
     /// Guest metadata captured at load, for frontend display.
     pub boot_info: BootInfo,
+}
+
+/// An open guest file: path plus the shared read/write cursor.
+#[derive(Debug, Clone)]
+pub struct OpenFile {
+    pub path: String,
+    pub pos: u32,
 }
 
 /// Load-time facts the frontends can show.
@@ -164,6 +174,8 @@ impl VxpMachine {
             memory,
             cpu,
             api: crate::api::ApiBridge::new(),
+            handles: Default::default(),
+            next_handle: 1,
             frames: 0,
             halt: None,
             boot_info,
@@ -266,6 +278,18 @@ impl VxpMachine {
         String::from_utf8_lossy(&self.read_guest_bytes(ptr, max)).into_owned()
     }
 
+    /// Read a NUL-terminated guest UCS-2 path.
+    fn read_guest_ucs2_path(&self, ptr: u32, max_units: usize) -> String {
+        let mut units = Vec::new();
+        for i in 0..max_units {
+            match self.memory.read16(ptr + (i * 2) as u32) {
+                Ok(0) | Err(_) => break,
+                Ok(w) => units.push(w),
+            }
+        }
+        String::from_utf16_lossy(&units)
+    }
+
     /// Read a NUL-terminated guest byte string as raw bytes.
     fn read_guest_bytes(&self, ptr: u32, max: usize) -> Vec<u8> {
         let mut out = Vec::new();
@@ -288,6 +312,129 @@ impl VxpMachine {
     fn dispatch_api(&mut self, call: ApiCall) -> ApiDispatch {
         let name = self.api.name_of(call.slot).unwrap_or("unknown").to_owned();
         match name.as_str() {
+            // Encoding conversion: GB2312/GBK bytes in R2 -> UCS-2 LE
+            // written to the buffer in R0, capped by the size in R1.
+            // Returns the number of converted characters.
+            "vm_gb2312_to_ucs2" => {
+                let cap = call.r1.min(1024) as usize;
+                let src = self.read_guest_bytes(call.r2, cap);
+                let (decoded, _, _) = encoding_rs::GB18030.decode(&src);
+                let units: Vec<u16> = decoded.encode_utf16().collect();
+                let mut le = Vec::with_capacity(units.len() * 2 + 2);
+                for u in &units {
+                    le.extend_from_slice(&u.to_le_bytes());
+                }
+                le.extend_from_slice(&[0, 0]);
+                if self.memory.write_bytes(call.r0, &le).is_err() {
+                    return ApiDispatch::Halt(HaltReason::Fault {
+                        addr: call.r0,
+                        kind: "gb2312_to_ucs2 output buffer outside RAM",
+                    });
+                }
+                self.cpu.regs[0] = units.len() as u32;
+                self.cpu.set_pc(self.cpu.regs[14]);
+                return ApiDispatch::Continue;
+            }
+            // vm_file_open(VMWSTR path, VMINT mode) -> handle or -1.
+            // A missing read-mode file reports failure so the game takes
+            // its create path; write/create modes always succeed.
+            // vm_wstrlen(VMWSTR wstr) -> character count.
+            "vm_wstrlen" => {
+                self.cpu.regs[0] = self.read_guest_ucs2_path(call.r0, 4096).chars().count() as u32;
+                self.cpu.set_pc(self.cpu.regs[14]);
+                return ApiDispatch::Continue;
+            }
+            // vm_file_open(VMWSTR path, VMINT mode) -> handle or -1.
+            // A missing read-mode file reports failure so the game takes
+            // its create path; write/create modes always succeed.
+            "vm_file_open" => {
+                let path = self.read_guest_ucs2_path(call.r0, 260);
+                let mode = call.r1;
+                warn!("vm_file_open({:?}, mode={}) -> handle", path, mode);
+                let exists = self.vfs.exists(&path);
+                let handle = if exists {
+                    let id = self.next_handle;
+                    self.next_handle += 1;
+                    self.handles.insert(id, OpenFile { path, pos: 0 });
+                    id
+                } else if mode & 1 != 0 {
+                    // Read-only open of a missing file fails.
+                    u32::MAX
+                } else {
+                    let id = self.next_handle;
+                    self.next_handle += 1;
+                    self.handles.insert(id, OpenFile { path, pos: 0 });
+                    id
+                };
+                self.cpu.regs[0] = handle;
+                self.cpu.set_pc(self.cpu.regs[14]);
+                return ApiDispatch::Continue;
+            }
+            // vm_file_close(VMFILE handle) -> success flag.
+            "vm_file_close" => {
+                self.handles.remove(&call.r0);
+                self.cpu.regs[0] = 1;
+                self.cpu.set_pc(self.cpu.regs[14]);
+                return ApiDispatch::Continue;
+            }
+            // vm_file_read(VMFILE h, void* buf, VMINT size) -> bytes read.
+            "vm_file_read" => {
+                let read = self
+                    .handles
+                    .get_mut(&call.r0)
+                    .and_then(|f| self.vfs.read_range(&f.path, f.pos, call.r2 as usize));
+                match read {
+                    Some(bytes) => {
+                        self.memory.write_bytes(call.r1, &bytes).ok();
+                        if let Some(f) = self.handles.get_mut(&call.r0) {
+                            f.pos += bytes.len() as u32;
+                        }
+                        self.cpu.regs[0] = bytes.len() as u32;
+                    }
+                    None => self.cpu.regs[0] = u32::MAX,
+                }
+                self.cpu.set_pc(self.cpu.regs[14]);
+                return ApiDispatch::Continue;
+            }
+            // vm_file_write(VMFILE h, void* buf, VMINT size) -> bytes written.
+            "vm_file_write" => {
+                let mut buf = vec![0u8; call.r2 as usize];
+                self.memory.read_bytes(call.r1, &mut buf);
+                let written = self
+                    .handles
+                    .get_mut(&call.r0)
+                    .map(|f| {
+                        self.vfs.write_range(&f.path, f.pos, &buf);
+                        f.pos += buf.len() as u32;
+                        buf.len() as u32
+                    })
+                    .unwrap_or(u32::MAX);
+                self.cpu.regs[0] = written;
+                self.cpu.set_pc(self.cpu.regs[14]);
+                return ApiDispatch::Continue;
+            }
+            // vm_file_getsize(VMFILE h) -> file size in bytes.
+            "vm_file_getsize" => {
+                let size = self
+                    .handles
+                    .get(&call.r0)
+                    .and_then(|f| self.vfs.size_of(&f.path));
+                self.cpu.regs[0] = size.unwrap_or(u32::MAX);
+                self.cpu.set_pc(self.cpu.regs[14]);
+                return ApiDispatch::Continue;
+            }
+            // Guest paths are UCS-2; mkdir on the in-memory VFS is a
+            // success-shaped no-op (directories materialize on first write).
+            "vm_file_mkdir" => {
+                let path = self.read_guest_ucs2_path(call.r0, 260);
+                warn!("vm_file_mkdir({:?}) -> ok (in-memory VFS)", path);
+                self.cpu.regs[0] = 1;
+                self.cpu.set_pc(self.cpu.regs[14]);
+                return ApiDispatch::Continue;
+            }
+            _ => {}
+        }
+        match name.as_str() {
             // Screen geometry queries: the guest sizes its buffers from
             // these before drawing anything.
             "vm_graphic_get_screen_width" => {
@@ -297,6 +444,25 @@ impl VxpMachine {
             }
             "vm_graphic_get_screen_height" => {
                 self.cpu.regs[0] = u32::from(self.screen.height());
+                self.cpu.set_pc(self.cpu.regs[14]);
+                return ApiDispatch::Continue;
+            }
+            // File-system drive identifiers: the platform models storage
+            // as drive letters; the removable card is drive A and the
+            // built-in system area is drive C (observed naming in file
+            // paths such as /A/...).
+            "vm_get_removeable_driver" => {
+                self.cpu.regs[0] = u32::from(b'A');
+                self.cpu.set_pc(self.cpu.regs[14]);
+                return ApiDispatch::Continue;
+            }
+            "vm_get_system_driver" => {
+                self.cpu.regs[0] = u32::from(b'C');
+                self.cpu.set_pc(self.cpu.regs[14]);
+                return ApiDispatch::Continue;
+            }
+            "vm_get_disk_free_space" => {
+                self.cpu.regs[0] = 0x4000_0000; // 1 GiB reported free
                 self.cpu.set_pc(self.cpu.regs[14]);
                 return ApiDispatch::Continue;
             }

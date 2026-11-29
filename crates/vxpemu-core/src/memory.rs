@@ -104,6 +104,13 @@ impl Memory {
         Ok(())
     }
 
+    /// Read raw bytes out of guest memory, skipping faults (filling zeros).
+    pub fn read_bytes(&self, addr: u32, out: &mut [u8]) {
+        for (i, slot) in out.iter_mut().enumerate() {
+            *slot = self.read8(addr + i as u32).unwrap_or(0);
+        }
+    }
+
     /// Copy a byte slice into guest memory.
     pub fn write_bytes(&mut self, addr: u32, data: &[u8]) -> Result<(), MemFault> {
         let s = self.range(addr, data.len())?;
