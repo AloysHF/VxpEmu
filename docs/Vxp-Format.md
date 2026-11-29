@@ -49,18 +49,34 @@ platform default encoding); pure-ASCII payloads are legal in GB18030 as
 well, and VxpEmu sniffs the encoding by the position of NUL bytes rather
 than trusting a charset flag.
 
-Compressed (Gameloft-toolchain) packages keep their metadata in a
-different structure: the inflated payload starts with machine code rather
-than an ELF header and the tail words do not carry the same offset, so
-the loader treats those packages as tag-less until the compressed layout
-is mapped.
+## Compressed layout
+
+Packages starting with the byte `0x78` are **not** one whole deflate
+stream — the byte is simply the zlib CMF of the first section. The file
+is a sequence of parts (verified against 11 real packages):
+
+| Part | Content |
+|---|---|
+| `0 .. ro_size` | zlib stream of the read-only (code) section |
+| `rw_offset .. +rw_size` | zlib stream of the read-write (data) section |
+| `res_offset .. +res_size` | `.vm_res` resource blob |
+| `tags_offset - 4 - 36` | 36-byte descriptor (`compress_ads_elf_info`-style): ro/rw offset, compressed size, decompressed size, BSS size, res offset/size |
+| `tags_offset - 4` | descriptor size, u32 (36) |
+| `tags_offset ..` | the tag block, exactly as in ELF-based packages |
+| last 12 bytes | tag-block offset word + padding |
+
+The firmware image is rebuilt as: inflate RO at image offset 0, inflate
+RW right after it, then the zero-filled BSS tail; the entry point is
+image offset 0. The tag block, being at the tail of the on-disk file,
+parses the same way as for ELF packages — names and RAM sizes are
+available for compressed packages too.
 
 ## Resource section
 
-Regular packages carry resources in the `.vm_res` section (observed):
-bitmaps, audio clips, and localized strings addressed by resource ids from
-the code. Compressed packages include the same resources inside the zlib
-stream.
+Packages carry resources in a `.vm_res` blob (observed): bitmaps, audio
+clips, and localized strings addressed by resource ids from the code —
+as an ELF section in regular packages and as the dedicated resource part
+of compressed packages.
 
 ## Companion files
 
