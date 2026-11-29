@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>VxpEmu — VRE/MRE (.vxp) emulator</title>
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+  <header class="hero">
+    <h1>VxpEmu</h1>
+    <p class="tagline">
+      A Rust emulator for the Vogins VRE and MediaTek MRE feature-phone
+      application platforms — the download-and-run ecosystem behind a
+      generation of MTK-based phones.
+    </p>
+    <p class="links">
+      <a href="https://github.com/AloysHF/VxpEmu">GitHub</a>
+      <a href="https://github.com/AloysHF/VxpEmu/releases">Releases</a>
+      <a href="https://discord.gg/E4SQjXUkZy">Discord</a>
+    </p>
+  </header>
+
+  <main>
+    <section>
+      <h2>Status</h2>
+      <p>
+        Experimental. Package format detection (regular, compressed, and ELF
+        <code>.vxp</code> plus VRE 1.x <code>.axf</code>), the headless
+        standalone frontend, and the libretro core skeleton are in place; the
+        ARM interpreter and the <code>vm_</code> API bridge are under active
+        development.
+      </p>
+    </section>
+
+    <section>
+      <h2>Documentation</h2>
+      <ul>
+        <li><a href="https://github.com/AloysHF/VxpEmu/blob/master/docs/architecture.md">Architecture</a></li>
+        <li><a href="https://github.com/AloysHF/VxpEmu/blob/master/docs/Vxp-Format.md">VXP Package Format</a></li>
+        <li><a href="https://github.com/AloysHF/VxpEmu/blob/master/docs/Game-Compatibility.md">Game Compatibility</a></li>
+        <li><a href="https://github.com/AloysHF/VxpEmu/blob/master/docs/Standalone-Emulator.md">Standalone Emulator</a></li>
+        <li><a href="https://github.com/AloysHF/VxpEmu/blob/master/docs/RetroArch-Core.md">RetroArch Core</a></li>
+      </ul>
+    </section>
+  </main>
+
+  <footer>
+    <p>GPL-3.0-or-later. Not affiliated with Vogins or MediaTek.</p>
+  </footer>
+</body>
+</html>

@@ -1,0 +1,97 @@
+:root {
+  --bg: #10131a;
+  --panel: #181c26;
+  --text: #e6e9f0;
+  --muted: #9aa3b5;
+  --accent: #4f8cff;
+  --border: #262c3a;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font-family: system-ui, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  line-height: 1.6;
+}
+
+.hero {
+  padding: 3rem 1.5rem 2rem;
+  max-width: 56rem;
+  margin: 0 auto;
+}
+
+.hero h1 {
+  margin: 0 0 0.5rem;
+  font-size: 2.4rem;
+}
+
+.tagline {
+  color: var(--muted);
+  max-width: 44rem;
+}
+
+.links {
+  display: flex;
+  gap: 1rem;
+  margin-top: 1rem;
+}
+
+.links a {
+  color: var(--accent);
+  text-decoration: none;
+  border: 1px solid var(--border);
+  border-radius: 0.4rem;
+  padding: 0.3rem 0.9rem;
+  background: var(--panel);
+}
+
+.links a:hover {
+  border-color: var(--accent);
+}
+
+main {
+  max-width: 56rem;
+  margin: 0 auto;
+  padding: 0 1.5rem 2rem;
+}
+
+section {
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 0.6rem;
+  padding: 1.25rem 1.5rem;
+  margin-bottom: 1.25rem;
+}
+
+section h2 {
+  margin-top: 0;
+  font-size: 1.25rem;
+}
+
+code {
+  background: var(--bg);
+  border-radius: 0.25rem;
+  padding: 0.1rem 0.35rem;
+  font-size: 0.9em;
+}
+
+a {
+  color: var(--accent);
+}
+
+ul {
+  padding-left: 1.2rem;
+}
+
+footer {
+  max-width: 56rem;
+  margin: 0 auto;
+  padding: 1rem 1.5rem 2rem;
+  color: var(--muted);
+  font-size: 0.85rem;
+}
