@@ -571,6 +571,33 @@ impl VxpMachine {
                 self.cpu.set_pc(self.cpu.regs[14]);
                 return ApiDispatch::Continue;
             }
+            // strtoi(const char* str) -> parsed integer. C atoi/strtol
+            // semantics: skip leading whitespace, optional sign, decimal
+            // digits; stops at the first non-digit.
+            "strtoi" => {
+                let text = self.read_guest_bytes(call.r0, 64);
+                let text = String::from_utf8_lossy(&text);
+                let trimmed = text.trim_start();
+                let (negative, digits) = match trimmed.as_bytes().first() {
+                    Some(b'-') => (true, &trimmed[1..]),
+                    Some(b'+') => (false, &trimmed[1..]),
+                    _ => (false, trimmed),
+                };
+                let mut value: i64 = 0;
+                for b in digits.bytes() {
+                    if !b.is_ascii_digit() {
+                        break;
+                    }
+                    value = (value * 10 + i64::from(b - b'0')).min(i64::from(i32::MAX));
+                }
+                self.cpu.regs[0] = if negative {
+                    (-(value)) as u32
+                } else {
+                    value as u32
+                };
+                self.cpu.set_pc(self.cpu.regs[14]);
+                return ApiDispatch::Continue;
+            }
             // vm_res_init(...) -> success; resource fetching lands with
             // the vm_res_get implementation (resource blob wiring).
             "vm_res_init" => {
@@ -713,6 +740,10 @@ impl VxpMachine {
             // vm_file_read(VMFILE h, void* data, VMUINT length,
             // VMUINT* nread) -> bytes read, also stored through nread.
             "vm_file_read" => {
+                println!(
+                    "READPROBE: h={} buf={:#x} len={}",
+                    call.r0, call.r1, call.r2
+                );
                 let read = self
                     .handles
                     .get_mut(&call.r0)
@@ -974,17 +1005,6 @@ impl VxpMachine {
             // written length.
             "vm_vsprintf" => {
                 let fmt = self.read_guest_bytes(call.r1, 1024);
-                println!(
-                    "VSP: dst={:#x} fmt_ptr={:#x} fmt={:?} va={:#x} va_words={:?}",
-                    call.r0,
-                    call.r1,
-                    String::from_utf8_lossy(&fmt),
-                    call.r2,
-                    (0..6)
-                        .filter_map(|i| self.memory.read32(call.r2 + i * 4).ok())
-                        .map(|w| format!("{w:#x}"))
-                        .collect::<Vec<_>>()
-                );
                 let mut args = crate::vsprintf::GuestArgs {
                     memory: &self.memory,
                     ptr: call.r2,
