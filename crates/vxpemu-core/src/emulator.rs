@@ -543,18 +543,6 @@ impl VxpMachine {
     /// work queue for the API bridge.
     fn dispatch_api(&mut self, call: ApiCall) -> ApiDispatch {
         let name = self.api.name_of(call.slot).unwrap_or("unknown").to_owned();
-        if name == "vm_graphic_create_layer" {
-            let mut stack_words = Vec::new();
-            for i in 0..3u32 {
-                if let Ok(w) = self.memory.read32(self.cpu.regs[13].wrapping_add(i * 4)) {
-                    stack_words.push(format!("{w:#x}"));
-                }
-            }
-            println!(
-                "probe create_layer: r0={} r1={} r2={} r3={} stack={:?}",
-                call.r0, call.r1, call.r2, call.r3, stack_words
-            );
-        }
         match name.as_str() {
             // vm_reg_sysevt_callback(VM_SYS_EVT_CB_FUNC cb) -> success.
             // The firmware drives the registered handler with the event
