@@ -15,6 +15,10 @@ pub enum VxpError {
     #[error("zlib decompression failed: {0}")]
     Inflate(#[from] std::io::Error),
 
+    /// A compressed package section failed to inflate.
+    #[error("compressed {0} section inflate failed: {1}")]
+    InflateSection(&'static str, std::io::Error),
+
     /// The package claims a screen size outside the supported range.
     #[error("unsupported screen resolution {0}x{1}")]
     UnsupportedResolution(u16, u16),

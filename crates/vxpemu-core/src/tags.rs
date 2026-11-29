@@ -73,14 +73,17 @@ impl TagBlock {
             let id = u32::from_le_bytes(data[pos..pos + 4].try_into().unwrap());
             let size = u32::from_le_bytes(data[pos + 4..pos + 8].try_into().unwrap()) as usize;
             pos += 8;
+            // The terminator's size field is unspecified residue (it can
+            // hold the offset word on some layouts), so termination is
+            // decided before any size-based bounds check.
+            if id == 0 || id > MAX_TAG_ID {
+                break;
+            }
             if pos + size > data.len() {
                 log::warn!(
                     "tag record {id:#x} payload out of bounds; treating the package as tag-less"
                 );
                 return Ok(None);
-            }
-            if id == 0 || id > MAX_TAG_ID {
-                break;
             }
             if id as usize >= tags.len() {
                 tags.resize(id as usize + 1, None);

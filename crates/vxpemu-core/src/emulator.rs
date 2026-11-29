@@ -72,13 +72,6 @@ impl VxpMachine {
     /// argument block at `data_base - 0x80` (`SP`, symbol-entry slot,
     /// heap base, heap limit, stack size).
     pub fn new(package: PackageInfo) -> Result<Self, VxpError> {
-        if package.kind == PackageKind::CompressedVxp {
-            return Err(VxpError::NotImplemented(
-                "compressed (Gameloft-toolchain) package loader",
-            ));
-        }
-        let elf = ElfImage::parse(&package.payload)?;
-
         let ram_size = package
             .tags
             .as_ref()
@@ -87,17 +80,35 @@ impl VxpMachine {
             .unwrap_or(1024 * 1024);
         let mut memory = Memory::new(ram_size as usize);
 
-        let mut segments_total = 0u32;
-        for segment in &elf.segments {
-            let data = segment.data(&package.payload)?;
+        // Two image layouts:
+        // - Compressed (Gameloft toolchain): the payload is already the
+        //   flat firmware image (RO at 0, RW right after, BSS zero tail)
+        //   and the entry sits at image offset 0.
+        // - ELF-based (regular / ELF / .axf): map each PT_LOAD segment at
+        //   its virtual address and enter through the ELF entry.
+        let (entry_rel, segments_total) = if package.kind == PackageKind::CompressedVxp {
             memory
-                .write_bytes(RAM_BASE + segment.vaddr, data)
+                .write_bytes(RAM_BASE, &package.payload)
                 .map_err(VxpError::from)?;
-            segments_total += segment.mem_size;
-        }
+            let entry = package.entry_offset.ok_or(VxpError::NotImplemented(
+                "compressed image without an entry",
+            ))?;
+            (entry, package.payload.len() as u32)
+        } else {
+            let elf = ElfImage::parse(&package.payload)?;
+            let mut total = 0u32;
+            for segment in &elf.segments {
+                let data = segment.data(&package.payload)?;
+                memory
+                    .write_bytes(RAM_BASE + segment.vaddr, data)
+                    .map_err(VxpError::from)?;
+                total += segment.mem_size;
+            }
+            (elf.entry, total)
+        };
 
-        let entry = RAM_BASE + elf.entry;
-        if elf.entry & 1 != 0 {
+        let entry = RAM_BASE + entry_rel;
+        if entry_rel & 1 != 0 {
             return Err(VxpError::NotImplemented("Thumb entry point"));
         }
         let mut cpu = Cpu::new(entry);
