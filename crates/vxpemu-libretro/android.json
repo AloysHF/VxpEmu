@@ -10,7 +10,7 @@
   "short_name": "VXP",
   "manufacturer": "Vogins / MediaTek feature phones",
   "supported_extensions": ["vxp", "axf"],
-  "save_state_format": 0,
+  "save_state_format": 1,
   "firmware": [],
   "input": {
     "preset": "dpad-abcd-select"
@@ -20,7 +20,7 @@
     "pixel_format": "rgb565"
   },
   "notes": {
-    "en": "Runs Vogins VRE / MediaTek MRE (VXP) applications with an RGB565 screen and feature-phone key mapping. Experimental: compatibility is limited and save states are not available yet.",
-    "zh": "运行沃勤 VRE / 联发科 MRE（VXP）平台的应用，RGB565 屏幕与功能机按键映射。实验性：兼容性有限，暂不支持即时存档。"
+    "en": "Runs Vogins VRE / MediaTek MRE (VXP) applications with an RGB565 screen, feature-phone key mapping and save states. Experimental: compatibility is limited and guest audio is not available yet.",
+    "zh": "运行沃勤 VRE / 联发科 MRE（VXP）平台的应用，RGB565 屏幕、功能机按键映射与即时存档。实验性：兼容性有限，暂不支持游戏音频。"
   }
 }

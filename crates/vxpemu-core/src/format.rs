@@ -22,7 +22,7 @@ use crate::error::VxpError;
 pub const TAG_BLOCK_MAGIC: &[u8; 5] = b"VDE10";
 
 /// How the package payload is stored on disk.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum PackageKind {
     /// Uncompressed ARM ELF image with unpacked resources.
     RegularVxp,
@@ -35,7 +35,7 @@ pub enum PackageKind {
 }
 
 /// Basic metadata parsed from the package header and tag block.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct PackageInfo {
     /// On-disk layout of the package.
     pub kind: PackageKind,

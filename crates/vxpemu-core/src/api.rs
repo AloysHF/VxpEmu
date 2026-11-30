@@ -18,7 +18,7 @@ pub const SYM_GET_SYM_ENTRY: &str = "vm_get_sym_entry";
 
 /// Slot table: slot index to symbol name. Slot 0 is always the bootstrap
 /// symbol; unknown names append new slots on resolve.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct ApiBridge {
     slots: Vec<String>,
 }

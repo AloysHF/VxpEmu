@@ -52,6 +52,7 @@ mod cpsr {
 }
 
 /// ARM user-mode CPU state.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Cpu {
     pub regs: [u32; 16],
     pub cpsr: u32,

@@ -117,8 +117,8 @@ through the libretro pointer and RetroPad devices.
 ## Saves
 
 Guest file writes persist in the browser's libretro save directory. Save
-states are not implemented yet. This section will be updated when state
-support lands.
+states are supported and bound to the loaded application, so a snapshot from
+a different title is rejected.
 
 ## Building the bundle
 

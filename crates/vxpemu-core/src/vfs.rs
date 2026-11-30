@@ -14,7 +14,7 @@ use crate::error::VxpError;
 /// With a persistence root set, files load from the host directory tree at
 /// boot and every write lands on disk immediately, so guest save data
 /// survives across runs.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct Vfs {
     files: BTreeMap<String, Vec<u8>>,
     persist_root: Option<std::path::PathBuf>,

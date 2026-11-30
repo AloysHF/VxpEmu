@@ -65,16 +65,16 @@ VxpEmu uses the `vxpemu` command, crates and libretro core identifiers.
 - **Guest file persistence** — `--persist-dir` loads save files at boot and
   writes guest changes back immediately; the libretro core uses the frontend
   save directory
-- **Libretro core** — loads content, dispatches RetroPad input, and presents
-  the guest framebuffer
+- **Libretro core** — loads content, dispatches RetroPad input, presents the
+  guest framebuffer, and supports content-bound save states
+    (bincode + LZ4 + CRC32)
 
 ### Planned (Roadmap)
 
 - **Broader `vm_` surface** — the remaining graphics/canvas calls and the
   resource family (`vm_res_*`)
 - **Thumb instruction set** — interpreter support for Thumb-encoded code
-- **Save states** — serializable machine snapshots
-- **Audio** — MIDI and PCM playback
+- **Audio** — the `vm_` audio bridge and MIDI/PCM playback (no samples yet)
 - **Network services** — the platform's online features
 
 ## Usage
@@ -135,6 +135,7 @@ crates/
 │       ├── input.rs       Feature-phone keypad model
 │       ├── vfs.rs         Guest file system + host persistence
 │       ├── vsprintf.rs    C-style guest string formatting
+│       ├── save_state.rs  Versioned, CRC-checked machine snapshots
 │       └── error.rs       Shared thiserror enum
 ├── vxpemu/            Standalone desktop frontend (headless modes)
 └── vxpemu-libretro/    Libretro core (cdylib named `vxpemu`)

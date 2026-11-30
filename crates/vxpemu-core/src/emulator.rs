@@ -108,16 +108,16 @@ enum ApiDispatch {
 }
 
 /// Why execution stopped; surfaced through the frontends.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub enum HaltReason {
     /// An encoding the interpreter does not implement yet.
     Unimplemented {
         pc: u32,
         instruction: u32,
-        reason: &'static str,
+        reason: String,
     },
     /// A guest access outside the RAM image.
-    Fault { addr: u32, kind: &'static str },
+    Fault { addr: u32, kind: String },
     /// The guest called a host API slot the bridge cannot serve yet.
     ApiNotImplemented {
         name: String,
@@ -128,6 +128,7 @@ pub enum HaltReason {
 }
 
 /// One loaded VRE/MRE application machine.
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct VxpMachine {
     screen: Screen,
     keypad: Keypad,
@@ -170,7 +171,7 @@ pub struct VxpMachine {
 }
 
 /// A graphics layer: position, size, and an RGB565 pixel buffer.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Layer {
     pub x: i16,
     pub y: i16,
@@ -181,14 +182,14 @@ pub struct Layer {
 }
 
 /// An open guest file: path plus the shared read/write cursor.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct OpenFile {
     pub path: String,
     pub pos: u32,
 }
 
 /// Load-time facts the frontends can show.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct BootInfo {
     pub entry: u32,
     pub data_base: u32,
@@ -468,7 +469,7 @@ impl VxpMachine {
                     self.halt = Some(HaltReason::Unimplemented {
                         pc,
                         instruction,
-                        reason,
+                        reason: reason.to_owned(),
                     });
                     break;
                 }
@@ -476,7 +477,7 @@ impl VxpMachine {
                     warn!("halt: {fault}");
                     self.halt = Some(HaltReason::Fault {
                         addr: fault.addr,
-                        kind: fault.kind,
+                        kind: fault.kind.to_owned(),
                     });
                     break;
                 }
@@ -707,7 +708,7 @@ impl VxpMachine {
                 if self.memory.write_bytes(call.r0, &le).is_err() {
                     return ApiDispatch::Halt(HaltReason::Fault {
                         addr: call.r0,
-                        kind: "gb2312_to_ucs2 output buffer outside RAM",
+                        kind: "gb2312_to_ucs2 output buffer outside RAM".to_owned(),
                     });
                 }
                 self.cpu.regs[0] = units.len() as u32;
@@ -1047,7 +1048,7 @@ impl VxpMachine {
                 {
                     return ApiDispatch::Halt(HaltReason::Fault {
                         addr: call.r0,
-                        kind: "vsprintf output buffer outside RAM",
+                        kind: "vsprintf output buffer outside RAM".to_owned(),
                     });
                 }
                 self.cpu.regs[0] = written as u32;
@@ -1068,7 +1069,7 @@ impl VxpMachine {
                     warn!("vm_get_sym_entry rejected name {name:?}");
                     return ApiDispatch::Halt(HaltReason::Fault {
                         addr: call.r0,
-                        kind: "invalid symbol name",
+                        kind: "invalid symbol name".to_owned(),
                     });
                 }
             }

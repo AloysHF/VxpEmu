@@ -1,7 +1,7 @@
 //! Phone screen model shared by both frontends.
 
 /// The guest renders into an RGB565 framebuffer.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Screen {
     width: u16,
     height: u16,

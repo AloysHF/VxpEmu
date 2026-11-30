@@ -32,7 +32,7 @@ pub const TAG_NAME: usize = 0x04;
 pub const TAG_RAM_KB: usize = 0x0F;
 
 /// A parsed tag block: tag id to raw payload.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct TagBlock {
     tags: Vec<Option<Vec<u8>>>,
     /// Offset the block starts at, as recorded in the package tail.

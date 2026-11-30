@@ -5,7 +5,9 @@
 //! loop. Frontends map host buttons onto these keys.
 
 /// A feature-phone key press event.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
 pub enum VxpKey {
     Up,
     Down,
@@ -41,7 +43,7 @@ impl VxpKey {
 }
 
 /// Keypad state: which keys are currently held down.
-#[derive(Debug, Default, Clone)]
+#[derive(Debug, Default, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Keypad {
     held: Vec<VxpKey>,
 }

@@ -48,7 +48,7 @@ Each ABI produces `libvxpemu.so`; rename it to
 ## Notes for Android hosts
 
 - Guest file persistence uses RetroArch's content save directory.
-- Save states are not implemented yet.
+- Save states are supported and bound to the loaded package.
 - Load failures are reported through the core log.
 - Cores should be linked with 16 KB page alignment for Android 15 devices (see
   the build command above).

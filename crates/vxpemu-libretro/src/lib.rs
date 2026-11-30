@@ -285,7 +285,9 @@ extern "C" fn retro_get_system_av_info(info: *mut SystemAvInfo) {
     };
     info.timing = SystemTiming {
         fps: f64::from(FRAME_RATE),
-        sample_rate: 0.0,
+        // No audio samples are produced yet; a standard rate keeps the
+        // frontend timing sane and is ready for the audio bridge.
+        sample_rate: 44100.0,
     };
 }
 
@@ -425,20 +427,59 @@ extern "C" fn retro_run() {
 /// `retro_serialize_size`
 #[no_mangle]
 extern "C" fn retro_serialize_size() -> usize {
-    // Save states land with the interpreter state machine.
-    0
+    vxpemu_core::save_state::SERIALIZED_SIZE
 }
 
 /// `retro_serialize`
+///
+/// # Safety
+/// `data` must be null or point to writable storage of at least `size` bytes.
 #[no_mangle]
-extern "C" fn retro_serialize(_data: *mut c_void, _size: usize) -> bool {
-    false
+unsafe extern "C" fn retro_serialize(data: *mut c_void, size: usize) -> bool {
+    let core = CORE.lock().unwrap();
+    let Some(machine) = core.emulator.as_ref() else {
+        return false;
+    };
+    if data.is_null() || size < vxpemu_core::save_state::SERIALIZED_SIZE {
+        log::error!("save-state buffer too small: {size}");
+        return false;
+    }
+    let buffer = std::slice::from_raw_parts_mut(data.cast::<u8>(), size);
+    match vxpemu_core::save_state::encode_machine(machine, buffer) {
+        Ok(()) => true,
+        Err(err) => {
+            log::error!("failed to encode save state: {err}");
+            false
+        }
+    }
 }
 
 /// `retro_unserialize`
+///
+/// # Safety
+/// `data` must be null or point to at least `size` readable bytes.
 #[no_mangle]
-extern "C" fn retro_unserialize(_data: *const c_void, _size: usize) -> bool {
-    false
+unsafe extern "C" fn retro_unserialize(data: *const c_void, size: usize) -> bool {
+    let mut core = CORE.lock().unwrap();
+    if data.is_null() || size == 0 {
+        return false;
+    }
+    let buffer = std::slice::from_raw_parts(data.cast::<u8>(), size);
+    let expected_crc = core
+        .emulator
+        .as_ref()
+        .map(vxpemu_core::save_state::content_crc32)
+        .unwrap_or(0);
+    match vxpemu_core::save_state::decode_machine(buffer, expected_crc) {
+        Ok(restored) => {
+            core.emulator = Some(restored);
+            true
+        }
+        Err(err) => {
+            log::error!("failed to restore save state: {err}");
+            false
+        }
+    }
 }
 
 /// `retro_cheat_reset`

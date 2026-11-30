@@ -32,6 +32,7 @@ cross-compilation targets do not provide.
 | `input` | Feature-phone keypad model (`VxpKey`) |
 | `vfs` | Guest file system with case-insensitive, slash-normalized paths and host persistence |
 | `vsprintf` | C-style formatted string engine for guest `vm_vsprintf` |
+| `save_state` | Versioned, CRC-checked, content-bound machine snapshots (bincode + LZ4) |
 | `error` | Shared `thiserror` error enum |
 
 ## Execution pipeline

@@ -29,6 +29,10 @@ clap = { version = "4", features = ["derive"] }  # CLI argument parsing (standal
 env_logger = "0.11"       # Log output to stderr (standalone)
 image = { version = "0.25", default-features = false, features = ["png"] } # Screenshot encoding (standalone)
 minifb = "0.29"           # Window creation and pixel rendering (standalone)
+serde = { version = "1", features = ["derive"] }  # Save-state machine snapshots
+bincode = "1"             # Compact save-state binary encoding
+lz4_flex = "0.14"         # Save-state payload compression
+crc32fast = "1"           # Save-state integrity checks
 
 [profile.release]
 opt-level = 3

@@ -51,6 +51,14 @@ Seed save files (for example `score.db`) placed there are loaded at boot.
 
 ## Save states
 
-Not implemented yet. `retro_serialize_size` reports 0 and
-`retro_serialize`/`retro_unserialize` return false. Guest file persistence
-(see above) is available in the meantime.
+Save states are supported. The whole machine snapshot is encoded with
+bincode, compressed with LZ4, and guarded by a versioned header plus a CRC32
+checksum. A state is bound to the package it was saved with and is rejected
+if loaded into different content. Guest file writes persist separately under
+the content save directory (see above).
+
+## Audio
+
+The core declares a standard 44.1 kHz timing rate, but guest audio APIs are
+not implemented yet, so no samples are produced. Audio will be enabled when
+the `vm_` audio bridge lands.

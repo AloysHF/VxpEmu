@@ -37,6 +37,7 @@ impl From<MemFault> for crate::error::VxpError {
 }
 
 /// Flat little-endian RAM.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Memory {
     buf: Vec<u8>,
 }

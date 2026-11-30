@@ -38,4 +38,8 @@ pub enum VxpError {
     /// A guest operation is not implemented by the emulator yet.
     #[error("not implemented: {0}")]
     NotImplemented(&'static str),
+
+    /// A save-state snapshot could not be encoded or decoded.
+    #[error("save state: {0}")]
+    SaveState(String),
 }

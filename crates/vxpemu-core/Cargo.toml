@@ -11,6 +11,10 @@ log.workspace = true
 flate2.workspace = true
 encoding_rs.workspace = true
 unifont.workspace = true
+serde.workspace = true
+bincode.workspace = true
+lz4_flex.workspace = true
+crc32fast.workspace = true
 
 [dev-dependencies]
 env_logger.workspace = true
