@@ -42,9 +42,13 @@ VxpEmu uses the `vxpemu` command, crates and libretro core identifiers.
 - **Package format detection** — regular, compressed (Gameloft-toolchain
   zlib), and ELF `.vxp` layouts plus VRE 1.x `.axf`; compressed packages
   rebuild the firmware image from their segmented zlib streams
-- **ARMv5TE interpreter** — user-mode ARM state with data processing,
+- **ARMv5TE interpreter** — user-mode ARM and Thumb states: data processing,
   word/halfword/signed transfers, block transfers, multiply, the branch
-  family (B/BL/BX/BLX), and typed halts for unimplemented encodings
+  family (B/BL/BX/BLX), long Thumb branches, stack operations, and typed
+  halts for unimplemented encodings
+- **ELF loading** — `ET_EXEC` and `ET_DYN` images with `PT_LOAD` mapping,
+  ARM dynamic relocations (`RELATIVE`/`ABS32`/`JUMP_SLOT`), and explicit
+  errors for unresolved imports
 - **MRE boot protocol** — segment mapping, the argument block, and the
   R9/R0/LR register conventions
 - **`vm_` API bridge** — symbol resolution (`vm_get_sym_entry`), screen
@@ -73,7 +77,10 @@ VxpEmu uses the `vxpemu` command, crates and libretro core identifiers.
 
 - **Broader `vm_` surface** — the remaining graphics/canvas calls and the
   resource family (`vm_res_*`)
-- **Thumb instruction set** — interpreter support for Thumb-encoded code
+- **Remaining Thumb coverage** — encodings seen after the first ET_DYN
+  bring-up pass still stop with typed halts
+- **VRE stack conventions** — several VRE-era packages dereference pointers
+  the current boot/stack model does not supply
 - **Audio** — the `vm_` audio bridge and MIDI/PCM playback (no samples yet)
 - **Network services** — the platform's online features
 
@@ -126,9 +133,9 @@ crates/
 │   └── src/
 │       ├── format.rs      Package detection, inflate, compressed layout
 │       ├── tags.rs        VDE10 tag block + UCS-2/GB18030 decoding
-│       ├── loader.rs      ELF32/ARM header + PT_LOAD segments
+│       ├── loader.rs      ELF32/ARM header, PT_LOAD, dynamic relocations
 │       ├── memory.rs      Flat little-endian guest address space
-│       ├── cpu.rs         ARMv5TE user-mode interpreter
+│       ├── cpu.rs         ARMv5TE ARM/Thumb interpreter
 │       ├── api.rs         vm_get_sym_entry symbol slots
 │       ├── emulator.rs    VxpMachine: boot, event loop, vm_ dispatch
 │       ├── display.rs     RGB565 framebuffer, text, blitting

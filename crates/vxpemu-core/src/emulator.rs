@@ -1,6 +1,8 @@
 //! Machine scaffold: package + address space + CPU + screen + keypad,
 //! advanced one frame at a time.
 
+use std::collections::BTreeMap;
+
 use log::warn;
 
 use crate::cpu::{ApiCall, Cpu, StepOutcome};
@@ -8,7 +10,7 @@ use crate::display::Screen;
 use crate::error::VxpError;
 use crate::format::{PackageInfo, PackageKind};
 use crate::input::{Keypad, VxpKey};
-use crate::loader::ElfImage;
+use crate::loader::{ElfImage, RelocationKind};
 use crate::memory::{Memory, API_BASE, IDLE_ADDR, RAM_BASE};
 use crate::vfs::Vfs;
 
@@ -54,6 +56,91 @@ pub mod vm_msg {
 }
 /// Heap reserved between the data segment and the stack.
 pub const HEAP_SIZE: u32 = 256 * 1024;
+
+/// Extra RAM above the reported stack top. The tag value is the
+/// application's minimum requirement, not the whole physical RAM; real
+/// firmware leaves scratch space above the initial SP for positive
+/// stack-relative addresses emitted by the compiler.
+const STACK_SCRATCH: u32 = 0x1000;
+
+/// ARM `BX LR`, used for no-op dynamic-import thunks.
+const BX_LR: u32 = 0xE12F_FF1E;
+
+/// Dynamic imports that are safe to resolve to a no-op thunk. These are
+/// GCC/C++ exception-registration helpers; the guest never links a real
+/// runtime for them, and the flat platform ABI does not use them.
+const NOOP_DYNAMIC_IMPORTS: &[&str] = &[
+    "__register_frame_info",
+    "__deregister_frame_info",
+    "_Jv_RegisterClasses",
+];
+
+/// Apply the dynamic relocations collected from an ELF image.
+///
+/// `RAM_BASE` is the load bias for both `ET_EXEC` and `ET_DYN` images: every
+/// ELF virtual address is mapped at `RAM_BASE + vaddr`. Undefined imports are
+/// only accepted when the platform can emulate them as no-ops; anything else
+/// is an explicit error rather than a silent zero pointer.
+fn apply_dynamic_relocations(
+    elf: &ElfImage,
+    memory: &mut Memory,
+    image_size: u32,
+) -> Result<(), VxpError> {
+    let mut thunks = BTreeMap::new();
+    for reloc in &elf.relocations {
+        let Some(symbol) = &reloc.symbol else {
+            continue;
+        };
+        if symbol.defined || thunks.contains_key(&symbol.name) {
+            continue;
+        }
+        if !NOOP_DYNAMIC_IMPORTS.contains(&symbol.name.as_str()) {
+            return Err(VxpError::UnsupportedDynamicSymbol(symbol.name.clone()));
+        }
+        let thunk = RAM_BASE
+            .checked_add(image_size)
+            .and_then(|base| base.checked_add(0x20))
+            .and_then(|base| base.checked_add(4 * thunks.len() as u32))
+            .ok_or(VxpError::MalformedDynamicTable("dynamic thunk overflow"))?;
+        memory.write32(thunk, BX_LR)?;
+        thunks.insert(symbol.name.clone(), thunk);
+    }
+
+    for reloc in &elf.relocations {
+        let target = RAM_BASE
+            .checked_add(reloc.target)
+            .ok_or(VxpError::MalformedDynamicTable(
+                "relocation target overflow",
+            ))?;
+        match &reloc.kind {
+            RelocationKind::Relative => {
+                let addend = memory.read32(target)?;
+                memory.write32(target, RAM_BASE.wrapping_add(addend))?;
+            }
+            RelocationKind::Abs32 | RelocationKind::JumpSlot => {
+                let symbol = reloc
+                    .symbol
+                    .as_ref()
+                    .ok_or(VxpError::MalformedDynamicTable(
+                        "symbol relocation without a symbol",
+                    ))?;
+                let value = if symbol.defined {
+                    RAM_BASE
+                        .wrapping_add(symbol.value)
+                        .wrapping_add(reloc.addend)
+                } else {
+                    thunks
+                        .get(&symbol.name)
+                        .copied()
+                        .ok_or(VxpError::UnsupportedDynamicSymbol(symbol.name.clone()))?
+                        .wrapping_add(reloc.addend)
+                };
+                memory.write32(target, value)?;
+            }
+        }
+    }
+    Ok(())
+}
 
 /// Render a glyph line onto a layer buffer.
 fn draw_text_on(
@@ -224,7 +311,7 @@ impl VxpMachine {
             .and_then(|t| t.ram_kb())
             .map(|kb| kb.max(1024) * 1024)
             .unwrap_or(1024 * 1024);
-        let mut memory = Memory::new(ram_size as usize);
+        let mut memory = Memory::new(ram_size as usize + 2 * STACK_SCRATCH as usize);
 
         // Two image layouts:
         // - Compressed (Gameloft toolchain): the payload is already the
@@ -250,19 +337,18 @@ impl VxpMachine {
                     .map_err(VxpError::from)?;
                 total += segment.mem_size;
             }
+            apply_dynamic_relocations(&elf, &mut memory, total)?;
             (elf.entry, total)
         };
 
+        // Bit 0 of the ELF entry selects Thumb state; `Cpu::new` decodes it.
         let entry = RAM_BASE + entry_rel;
-        if entry_rel & 1 != 0 {
-            return Err(VxpError::NotImplemented("Thumb entry point"));
-        }
         let mut cpu = Cpu::new(entry);
 
         let data_base = RAM_BASE + segments_total + 0x80;
         let heap_base = data_base;
         let heap_limit = heap_base + HEAP_SIZE;
-        let stack_top = RAM_BASE + ram_size;
+        let stack_top = RAM_BASE + ram_size + STACK_SCRATCH;
         cpu.regs[9] = data_base;
         cpu.regs[0] = API_BASE; // vm_get_sym_entry slot
         cpu.regs[1] = 0;
@@ -1397,5 +1483,26 @@ mod tests {
         assert_eq!(machine.memory.read16(dst).unwrap(), b'A' as u16);
         assert_eq!(machine.memory.read16(dst + 2).unwrap(), b'B' as u16);
         assert_eq!(machine.memory.read16(dst + 4).unwrap(), 0);
+    }
+
+    #[test]
+    fn et_dyn_relative_relocations_are_applied_at_boot() {
+        let (image, target) = crate::loader::test_et_dyn_image(23, 0);
+        let package = crate::format::PackageInfo::new(crate::format::PackageKind::Elf, image);
+        let machine = VxpMachine::new(package).unwrap();
+        assert_eq!(
+            machine.memory.read32(RAM_BASE + target).unwrap(),
+            RAM_BASE + 0x1234
+        );
+    }
+
+    #[test]
+    fn unknown_dynamic_imports_are_rejected() {
+        let (image, _) = crate::loader::test_et_dyn_image(2, 1);
+        let package = crate::format::PackageInfo::new(crate::format::PackageKind::Elf, image);
+        assert!(matches!(
+            VxpMachine::new(package),
+            Err(VxpError::UnsupportedDynamicSymbol(name)) if name == "unresolved"
+        ));
     }
 }

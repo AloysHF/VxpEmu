@@ -1,13 +1,14 @@
-//! ARMv5TE user-mode interpreter skeleton (ARM state).
+//! ARMv5TE user-mode interpreter (ARM and Thumb states).
 //!
-//! Covers the instruction families the package startup code runs first:
-//! data processing (all opcodes, immediate and register-controlled
-//! shifters, S-flag updates), single-register loads/stores, block
-//! transfers, multiply, the branch family (B/BL/BX/BLX), and SWI. Every
+//! ARM state covers data processing (all opcodes, immediate and
+//! register-controlled shifters, S-flag updates), single-register
+//! loads/stores, block transfers, multiply, and the branch family.
+//! Thumb state covers the 16-bit encoding groups emitted by the real
+//! ET_DYN packages: shifts, ALU, immediates, loads/stores, stack ops,
+//! conditional and long branches, and BX/BLX interworking. Every
 //! unimplemented encoding surfaces as [`StepOutcome::Unimplemented`]
 //! instead of guessing, per the house rule against silently ignoring
-//! unknown instructions. Thumb lands with the interwork work (BX to an
-//! odd address reports it explicitly).
+//! unknown instructions.
 
 use crate::memory::{MemFault, Memory, API_BASE, API_END, IDLE_ADDR};
 
@@ -56,17 +57,19 @@ mod cpsr {
 pub struct Cpu {
     pub regs: [u32; 16],
     pub cpsr: u32,
+    /// First halfword of a `BL`/`BLX` sequence while in Thumb state.
+    pub thumb_bl_prefix: Option<u16>,
     /// Instructions retired since reset, for budgets and traces.
     pub instructions: u64,
 }
 
 impl Cpu {
-    /// Reset with the entry address (bit 0 selects Thumb; the skeleton
-    /// reports Thumb entry as unimplemented rather than mis-executing).
+    /// Reset with the entry address; bit 0 selects Thumb state.
     pub fn new(entry: u32) -> Self {
         let mut cpu = Self {
             regs: [0; 16],
             cpsr: 0,
+            thumb_bl_prefix: None,
             instructions: 0,
         };
         cpu.set_pc(entry);
@@ -78,13 +81,19 @@ impl Cpu {
     }
 
     pub fn set_pc(&mut self, value: u32) {
+        let was_thumb = self.is_thumb();
         self.regs[15] = value & !1;
         if value & 1 != 0 {
             self.cpsr |= cpsr::T;
+        } else {
+            self.cpsr &= !cpsr::T;
+            if was_thumb {
+                self.thumb_bl_prefix = None;
+            }
         }
     }
 
-    /// Whether the CPU is in Thumb state (always false until interwork).
+    /// Whether the CPU is in Thumb state.
     pub fn is_thumb(&self) -> bool {
         self.cpsr & cpsr::T != 0
     }
@@ -114,11 +123,7 @@ impl Cpu {
             });
         }
         if self.is_thumb() {
-            return StepOutcome::Unimplemented {
-                pc: self.pc(),
-                instruction: 0,
-                reason: "thumb state not implemented yet",
-            };
+            return self.step_thumb(mem);
         }
 
         let instruction = match mem.read32(self.pc()) {
@@ -145,8 +150,9 @@ impl Cpu {
             Ok(next_pc) => {
                 // Some instructions set PC themselves (branch family, LDM
                 // with PC, ALU writes to PC); `next_pc` is always the final
-                // PC value, so a plain advance falls out as instr+4.
-                self.regs[15] = next_pc;
+                // PC value, bit 0 selects ARM/Thumb, so a plain advance
+                // falls out as instr+4.
+                self.set_pc(next_pc);
                 self.instructions += 1;
                 StepOutcome::Ran
             }
@@ -364,9 +370,7 @@ impl Cpu {
             if masked & 0x20 != 0 || bits >> 24 & 1 != 0 {
                 self.regs[14] = self.regs[15] + 4;
             }
-            if target & 1 != 0 {
-                return Err(StepError::Unimplemented("BX to Thumb code"));
-            }
+            // Bit 0 selects Thumb state; `set_pc` handles the transition.
             return Ok(target);
         }
         // Multiply family: bits[27:22] all zero with the 1001 tail.
@@ -851,9 +855,575 @@ impl Cpu {
             let offset = ((bits & 0x00FF_FFFF) << 2) | ((bits >> 23 & 1) << 24);
             let signed = ((offset << 6) as i32) >> 6;
             self.regs[14] = self.regs[15] + 4;
-            return Ok(self.regs[15].wrapping_add(8).wrapping_add(signed as u32));
+            let target = self.regs[15].wrapping_add(8).wrapping_add(signed as u32);
+            return Ok(target | 1);
         }
         Err(StepError::Unimplemented("coprocessor instruction"))
+    }
+}
+
+impl Cpu {
+    /// Execute one 16-bit Thumb instruction and return the final PC.
+    fn step_thumb(&mut self, mem: &mut Memory) -> StepOutcome {
+        let bits = match mem.read16(self.pc()) {
+            Ok(value) => value,
+            Err(fault) => return StepOutcome::Fault(fault),
+        };
+        log::info!(
+            "pc={:#010x} thumb={:#06x} r0={:#010x} r1={:#010x} r2={:#010x} r3={:#010x} sp={:#010x}",
+            self.pc(),
+            bits,
+            self.regs[0],
+            self.regs[1],
+            self.regs[2],
+            self.regs[3],
+            self.regs[13]
+        );
+        match self.execute_thumb(bits, mem) {
+            Ok(next_pc) => {
+                self.set_pc(next_pc);
+                self.instructions += 1;
+                StepOutcome::Ran
+            }
+            Err(StepError::Unimplemented(reason)) => StepOutcome::Unimplemented {
+                pc: self.pc(),
+                instruction: u32::from(bits),
+                reason,
+            },
+            Err(StepError::Fault(fault)) => StepOutcome::Fault(fault),
+        }
+    }
+
+    fn thumb_shift(&self, value: u32, kind: u8, amount: u32) -> (u32, bool) {
+        let carry_in = self.cpsr & cpsr::C != 0;
+        match kind {
+            0 => {
+                if amount == 0 {
+                    (value, carry_in)
+                } else if amount < 32 {
+                    (value << amount, value & (1 << (32 - amount)) != 0)
+                } else {
+                    (0, false)
+                }
+            }
+            1 => {
+                if amount == 0 {
+                    (value, carry_in)
+                } else if amount < 32 {
+                    (value >> amount, value & (1 << (amount - 1)) != 0)
+                } else if amount == 32 {
+                    (0, value & 0x8000_0000 != 0)
+                } else {
+                    (0, false)
+                }
+            }
+            2 => {
+                let sign = value & 0x8000_0000 != 0;
+                if amount == 0 {
+                    (value, carry_in)
+                } else if amount < 32 {
+                    (
+                        ((value as i32) >> amount) as u32,
+                        value & (1 << (amount - 1)) != 0,
+                    )
+                } else {
+                    (if sign { u32::MAX } else { 0 }, sign)
+                }
+            }
+            _ => {
+                let amount = amount & 31;
+                if amount == 0 {
+                    (value, carry_in)
+                } else {
+                    (value.rotate_right(amount), value & (1 << (amount - 1)) != 0)
+                }
+            }
+        }
+    }
+
+    fn set_nz(&mut self, value: u32) {
+        self.cpsr = (self.cpsr & !(cpsr::N | cpsr::Z))
+            | (value & cpsr::N)
+            | if value == 0 { cpsr::Z } else { 0 };
+    }
+
+    fn set_add_flags(&mut self, a: u32, b: u32, result: u32, carry: bool) {
+        let overflow = (!(a ^ b) & (a ^ result) & cpsr::N) != 0;
+        self.cpsr = (self.cpsr & !cpsr::NZCV)
+            | (result & cpsr::N)
+            | if result == 0 { cpsr::Z } else { 0 }
+            | if carry { cpsr::C } else { 0 }
+            | if overflow { cpsr::V } else { 0 };
+    }
+
+    fn set_sub_flags(&mut self, a: u32, b: u32, result: u32) {
+        let carry = a >= b;
+        let overflow = ((a ^ b) & (a ^ result) & cpsr::N) != 0;
+        self.cpsr = (self.cpsr & !cpsr::NZCV)
+            | (result & cpsr::N)
+            | if result == 0 { cpsr::Z } else { 0 }
+            | if carry { cpsr::C } else { 0 }
+            | if overflow { cpsr::V } else { 0 };
+    }
+
+    fn sign_extend(value: u32, bits: u32) -> u32 {
+        let shift = 32 - bits;
+        ((value << shift) as i32 >> shift) as u32
+    }
+
+    fn execute_thumb(&mut self, bits: u16, mem: &mut Memory) -> Result<u32, StepError> {
+        let pc = self.pc();
+        let advance = pc.wrapping_add(2);
+
+        // Shift (immediate): LSL / LSR / ASR.
+        if bits & 0xE000 == 0x0000 && bits & 0x1800 != 0x1800 {
+            let kind = ((bits >> 11) & 3) as u8;
+            if kind == 3 {
+                return Err(StepError::Unimplemented("Thumb reserved shift"));
+            }
+            let encoded = ((bits >> 6) & 0x1F) as u32;
+            let amount = if kind == 0 {
+                encoded
+            } else if encoded == 0 {
+                32
+            } else {
+                encoded
+            };
+            let rm = self.regs[((bits >> 3) & 7) as usize];
+            let rd = (bits & 7) as usize;
+            let (result, carry) = self.thumb_shift(rm, kind, amount);
+            self.regs[rd] = result;
+            self.cpsr = (self.cpsr & !cpsr::C) | if carry { cpsr::C } else { 0 };
+            self.set_nz(result);
+            return Ok(advance | 1);
+        }
+
+        // Add/subtract: register or 3-bit immediate.
+        if bits & 0xF800 == 0x1800 {
+            let subtract = bits & 0x0200 != 0;
+            let immediate = bits & 0x0400 != 0;
+            let operand_field = ((bits >> 6) & 7) as usize;
+            let operand = if immediate {
+                operand_field as u32
+            } else {
+                self.regs[operand_field]
+            };
+            let rn = ((bits >> 3) & 7) as usize;
+            let rd = (bits & 7) as usize;
+            let a = self.regs[rn];
+            if subtract {
+                let result = a.wrapping_sub(operand);
+                self.set_sub_flags(a, operand, result);
+                self.regs[rd] = result;
+            } else {
+                let result = a.wrapping_add(operand);
+                let carry = (a as u64 + operand as u64) > u64::from(u32::MAX);
+                self.set_add_flags(a, operand, result, carry);
+                self.regs[rd] = result;
+            }
+            return Ok(advance | 1);
+        }
+
+        // MOV / CMP / ADD / SUB with an 8-bit immediate.
+        if bits & 0xE000 == 0x2000 {
+            let op = (bits >> 11) & 3;
+            let rd = ((bits >> 8) & 7) as usize;
+            let imm = u32::from(bits & 0xFF);
+            match op {
+                0 => {
+                    self.regs[rd] = imm;
+                    self.set_nz(imm);
+                }
+                1 => {
+                    let a = self.regs[rd];
+                    self.set_sub_flags(a, imm, a.wrapping_sub(imm));
+                }
+                2 => {
+                    let a = self.regs[rd];
+                    let result = a.wrapping_add(imm);
+                    let carry = (a as u64 + imm as u64) > u64::from(u32::MAX);
+                    self.set_add_flags(a, imm, result, carry);
+                    self.regs[rd] = result;
+                }
+                _ => {
+                    let a = self.regs[rd];
+                    self.set_sub_flags(a, imm, a.wrapping_sub(imm));
+                    self.regs[rd] = a.wrapping_sub(imm);
+                }
+            }
+            return Ok(advance | 1);
+        }
+
+        // Special data / branch exchange: high-register ALU and BX/BLX.
+        if bits & 0xFC00 == 0x4400 {
+            let op = (bits >> 8) & 3;
+            let high_dest = (bits >> 7) & 1 != 0;
+            let low_dest = (bits & 7) as usize;
+            match op {
+                0 | 1 => {
+                    let rd = low_dest | if high_dest { 8 } else { 0 };
+                    let rm = ((bits >> 3) & 0xF) as usize;
+                    let a = self.regs[rd];
+                    let b = if rm == 15 {
+                        // Thumb high-register ADD/CMP reads PC as
+                        // instruction address + 4 (no word alignment).
+                        pc.wrapping_add(4)
+                    } else {
+                        self.regs[rm]
+                    };
+                    let result = if op == 0 {
+                        a.wrapping_add(b)
+                    } else {
+                        a.wrapping_sub(b)
+                    };
+                    if op == 0 {
+                        let carry = (a as u64 + b as u64) > u64::from(u32::MAX);
+                        self.set_add_flags(a, b, result, carry);
+                        self.regs[rd] = result;
+                    } else {
+                        self.set_sub_flags(a, b, result);
+                    }
+                }
+                2 => {
+                    let rd = low_dest | if high_dest { 8 } else { 0 };
+                    let rm = ((bits >> 3) & 0xF) as usize;
+                    self.regs[rd] = self.regs[rm];
+                    if rd == 15 {
+                        return Ok(self.regs[15] | 1);
+                    }
+                }
+                _ => {
+                    let rm = ((bits >> 3) & 0xF) as usize;
+                    let target = self.regs[rm];
+                    if high_dest {
+                        // BLX register: return to Thumb, switch to ARM.
+                        self.regs[14] = pc.wrapping_add(2) | 1;
+                        return Ok(target & !1);
+                    }
+                    return Ok(target);
+                }
+            }
+            return Ok(advance | 1);
+        }
+
+        // ALU operations (low registers).
+        if bits & 0xFC00 == 0x4000 {
+            let op = (bits >> 6) & 0xF;
+            let rs = ((bits >> 3) & 7) as usize;
+            let rd = (bits & 7) as usize;
+            let a = self.regs[rd];
+            let b = self.regs[rs];
+            let result: u32;
+            let mut flags: Option<(bool, bool)> = None;
+            let mut write = true;
+            match op {
+                0 => result = a & b,
+                1 => result = a ^ b,
+                2 | 3 | 4 | 7 => {
+                    let kind = match op {
+                        2 => 0,
+                        3 => 1,
+                        4 => 2,
+                        _ => 3,
+                    };
+                    let (shifted, carry) = self.thumb_shift(a, kind, b & 0xFF);
+                    result = shifted;
+                    flags = Some((carry, self.cpsr & cpsr::V != 0));
+                }
+                5 => {
+                    let carry_in = u32::from(self.cpsr & cpsr::C != 0);
+                    result = a.wrapping_add(b).wrapping_add(carry_in);
+                    let carry = (a as u64 + b as u64 + carry_in as u64) > u64::from(u32::MAX);
+                    flags = Some((carry, false));
+                    self.set_add_flags(a, b.wrapping_add(carry_in), result, carry);
+                    write = false;
+                }
+                6 => {
+                    let carry_in = u32::from(self.cpsr & cpsr::C != 0);
+                    let rhs = b.wrapping_add(1 - carry_in);
+                    result = a.wrapping_sub(rhs);
+                    let carry = a >= rhs;
+                    flags = Some((carry, false));
+                    self.set_sub_flags(a, rhs, result);
+                    write = false;
+                }
+                8 => {
+                    result = a & b;
+                    self.set_nz(result);
+                    write = false;
+                }
+                9 => {
+                    result = b.wrapping_sub(a);
+                    self.set_sub_flags(b, a, result);
+                }
+                10 => {
+                    result = a.wrapping_sub(b);
+                    self.set_sub_flags(a, b, result);
+                    write = false;
+                }
+                11 => {
+                    result = a.wrapping_add(b);
+                    let carry = (a as u64 + b as u64) > u64::from(u32::MAX);
+                    self.set_add_flags(a, b, result, carry);
+                    write = false;
+                }
+                12 => result = a | b,
+                13 => result = a.wrapping_mul(b),
+                14 => result = a & !b,
+                _ => result = !b,
+            }
+            if write {
+                self.regs[rd] = result;
+            }
+            if let Some((carry, overflow)) = flags {
+                self.cpsr = (self.cpsr & !cpsr::C) | if carry { cpsr::C } else { 0 };
+                if !overflow {
+                    self.cpsr &= !cpsr::V;
+                }
+            }
+            if matches!(op, 0 | 1 | 3 | 12 | 13 | 14 | 15) || op == 2 || op == 4 || op == 7 {
+                self.set_nz(result);
+            }
+            return Ok(advance | 1);
+        }
+
+        // LDR literal.
+        if bits & 0xF800 == 0x4800 {
+            let rd = ((bits >> 8) & 7) as usize;
+            let addr = ((pc + 4) & !3).wrapping_add(u32::from(bits & 0xFF) * 4);
+            let value = mem.read32(addr)?;
+            self.regs[rd] = value;
+            return Ok(advance | 1);
+        }
+
+        // Load/store with a register offset.
+        if bits & 0xF000 == 0x5000 {
+            let op = ((bits >> 9) & 7) as u8;
+            let rm = self.regs[((bits >> 6) & 7) as usize];
+            let rn = self.regs[((bits >> 3) & 7) as usize];
+            let rd = (bits & 7) as usize;
+            let addr = rn.wrapping_add(rm);
+            match op {
+                0 => mem.write32(addr, self.regs[rd])?,
+                1 => mem.write16(addr, self.regs[rd] as u16)?,
+                2 => mem.write8(addr, self.regs[rd] as u8)?,
+                3 => self.regs[rd] = (mem.read8(addr)? as i8) as u32,
+                4 => {
+                    let value = mem.read32(addr)?;
+                    if rd == 15 {
+                        return Ok(value | 1);
+                    }
+                    self.regs[rd] = value;
+                }
+                5 => self.regs[rd] = u32::from(mem.read16(addr)?),
+                6 => self.regs[rd] = u32::from(mem.read8(addr)?),
+                7 => self.regs[rd] = (mem.read16(addr)? as i16) as u32,
+                _ => unreachable!(),
+            }
+            return Ok(advance | 1);
+        }
+
+        // Load/store word or byte with a 5-bit immediate offset.
+        if bits & 0xF000 == 0x6000 || bits & 0xF000 == 0x7000 {
+            let load = bits & 0x0800 != 0;
+            let byte = bits & 0x1000 != 0;
+            let offset = u32::from((bits >> 6) & 0x1F) * if byte { 1 } else { 4 };
+            let rn = self.regs[((bits >> 3) & 7) as usize];
+            let rd = (bits & 7) as usize;
+            let addr = rn.wrapping_add(offset);
+            if load {
+                let value = if byte {
+                    u32::from(mem.read8(addr)?)
+                } else {
+                    mem.read32(addr)?
+                };
+                if rd == 15 {
+                    return Ok(value | 1);
+                }
+                self.regs[rd] = value;
+            } else if byte {
+                mem.write8(addr, self.regs[rd] as u8)?;
+            } else {
+                mem.write32(addr, self.regs[rd])?;
+            }
+            return Ok(advance | 1);
+        }
+
+        // Load/store halfword with a 5-bit immediate offset.
+        if bits & 0xF000 == 0x8000 {
+            let load = bits & 0x0800 != 0;
+            let offset = u32::from((bits >> 6) & 0x1F) * 2;
+            let rn = self.regs[((bits >> 3) & 7) as usize];
+            let rd = (bits & 7) as usize;
+            let addr = rn.wrapping_add(offset);
+            if load {
+                self.regs[rd] = u32::from(mem.read16(addr)?);
+            } else {
+                mem.write16(addr, self.regs[rd] as u16)?;
+            }
+            return Ok(advance | 1);
+        }
+
+        // SP-relative load/store.
+        if bits & 0xF000 == 0x9000 {
+            let load = bits & 0x0800 != 0;
+            let rd = ((bits >> 8) & 7) as usize;
+            let addr = self.regs[13].wrapping_add(u32::from(bits & 0xFF) * 4);
+            if load {
+                self.regs[rd] = mem.read32(addr)?;
+            } else {
+                mem.write32(addr, self.regs[rd])?;
+            }
+            return Ok(advance | 1);
+        }
+
+        // ADR / ADD Rd, SP, #imm.
+        if bits & 0xF000 == 0xA000 {
+            let rd = ((bits >> 8) & 7) as usize;
+            let offset = u32::from(bits & 0xFF) * 4;
+            let value = if bits & 0x0800 != 0 {
+                self.regs[13].wrapping_add(offset)
+            } else {
+                ((pc + 4) & !3).wrapping_add(offset)
+            };
+            self.regs[rd] = value;
+            return Ok(advance | 1);
+        }
+
+        // PUSH / POP.
+        if bits & 0xFE00 == 0xB400 {
+            let count = (bits & 0xFF).count_ones() + u32::from(bits & 0x0100 != 0);
+            let start = self.regs[13].wrapping_sub(4 * count);
+            let mut addr = start;
+            for (index, value) in self.regs.iter().enumerate().take(8) {
+                if bits & (1 << index) != 0 {
+                    mem.write32(addr, *value)?;
+                    addr = addr.wrapping_add(4);
+                }
+            }
+            if bits & 0x0100 != 0 {
+                mem.write32(addr, self.regs[14])?;
+            }
+            self.regs[13] = start;
+            return Ok(advance | 1);
+        }
+        if bits & 0xFE00 == 0xBC00 {
+            let mut addr = self.regs[13];
+            for (index, reg) in self.regs.iter_mut().enumerate().take(8) {
+                if bits & (1 << index) != 0 {
+                    *reg = mem.read32(addr)?;
+                    addr = addr.wrapping_add(4);
+                }
+            }
+            let popped_pc = if bits & 0x0100 != 0 {
+                let value = mem.read32(addr)? | 1;
+                addr = addr.wrapping_add(4);
+                Some(value)
+            } else {
+                None
+            };
+            self.regs[13] = addr;
+            if let Some(value) = popped_pc {
+                return Ok(value);
+            }
+            return Ok(advance | 1);
+        }
+
+        // ADD/SUB SP, #imm.
+        if bits & 0xFF00 == 0xB000 {
+            let offset = u32::from(bits & 0x7F) * 4;
+            if bits & 0x0200 != 0 {
+                self.regs[13] = self.regs[13].wrapping_sub(offset);
+            } else {
+                self.regs[13] = self.regs[13].wrapping_add(offset);
+            }
+            return Ok(advance | 1);
+        }
+
+        // CBZ / CBNZ.
+        if bits & 0xF500 == 0xB100 {
+            let cbnz = bits & 0x0800 != 0;
+            let rn = (bits & 7) as usize;
+            let imm = (u32::from((bits >> 9) & 1) << 6) | (u32::from((bits >> 4) & 0x1F) << 1);
+            if (self.regs[rn] != 0) == cbnz {
+                return Ok(pc.wrapping_add(4).wrapping_add(imm) | 1);
+            }
+            return Ok(advance | 1);
+        }
+
+        // STM / LDM with writeback.
+        if bits & 0xF000 == 0xC000 {
+            let load = bits & 0x0800 != 0;
+            let rn = ((bits >> 8) & 7) as usize;
+            let list = bits & 0xFF;
+            let mut addr = self.regs[rn];
+            for (index, reg) in self.regs.iter_mut().enumerate().take(8) {
+                if list & (1 << index) == 0 {
+                    continue;
+                }
+                if load {
+                    *reg = mem.read32(addr)?;
+                } else {
+                    mem.write32(addr, *reg)?;
+                }
+                addr = addr.wrapping_add(4);
+            }
+            self.regs[rn] = addr;
+            return Ok(advance | 1);
+        }
+
+        // Conditional branch and SWI.
+        if bits & 0xF000 == 0xD000 {
+            let cond = ((bits >> 8) & 0xF) as u8;
+            if cond == 0xF {
+                return Err(StepError::Unimplemented("Thumb SWI"));
+            }
+            if cond == 0xE {
+                return Err(StepError::Unimplemented("Thumb undefined instruction"));
+            }
+            let offset = Self::sign_extend(u32::from(bits & 0xFF), 8) << 1;
+            if self.condition_holds(cond) {
+                return Ok(pc.wrapping_add(4).wrapping_add(offset) | 1);
+            }
+            return Ok(advance | 1);
+        }
+
+        // Long-branch suffix (BL keeps Thumb, BLX switches to ARM).
+        if bits & 0xF800 == 0xF800 || bits & 0xF800 == 0xE800 {
+            let Some(prefix) = self.thumb_bl_prefix.take() else {
+                return Err(StepError::Unimplemented("unpaired Thumb BL suffix"));
+            };
+            let sign = u32::from((prefix >> 10) & 1);
+            let imm10 = u32::from(prefix & 0x03FF);
+            let is_bl = bits & 0xF800 == 0xF800;
+            let low = if is_bl {
+                u32::from(bits & 0x07FF) << 1
+            } else {
+                u32::from((bits & 0x07FE) >> 1) << 2
+            };
+            let mut offset = (sign << 24) | (sign << 23) | (sign << 22) | (imm10 << 12) | low;
+            if offset & (1 << 24) != 0 {
+                offset = offset.wrapping_sub(1 << 25);
+            }
+            let base = pc.wrapping_add(2);
+            self.regs[14] = base | 1;
+            if is_bl {
+                return Ok(base.wrapping_add(offset) | 1);
+            }
+            return Ok(base.wrapping_add(offset));
+        }
+        // Unconditional branch (T2 encoding).
+        if bits & 0xF800 == 0xE000 {
+            let offset = Self::sign_extend(u32::from(bits & 0x07FF), 11) << 1;
+            return Ok(pc.wrapping_add(4).wrapping_add(offset) | 1);
+        }
+        // Long-branch prefix.
+        if bits & 0xF800 == 0xF000 {
+            self.thumb_bl_prefix = Some(bits);
+            return Ok(advance | 1);
+        }
+
+        Err(StepError::Unimplemented("unsupported Thumb encoding"))
     }
 }
 
@@ -1066,17 +1636,13 @@ mod tests {
     }
 
     #[test]
-    fn bx_to_thumb_reports_unimplemented() {
-        let (_, _, outcome) = run(0xE12F_FF11, |cpu, _| {
+    fn bx_to_thumb_switches_state() {
+        let (cpu, _, outcome) = run(0xE12F_FF11, |cpu, _| {
             cpu.regs[1] = crate::memory::RAM_BASE + 0x9001;
         });
-        assert!(matches!(
-            outcome,
-            StepOutcome::Unimplemented {
-                reason: "BX to Thumb code",
-                ..
-            }
-        ));
+        assert!(matches!(outcome, StepOutcome::Ran), "got {outcome:?}");
+        assert_eq!(cpu.pc(), crate::memory::RAM_BASE + 0x9000);
+        assert!(cpu.is_thumb());
     }
 
     #[test]
@@ -1098,5 +1664,56 @@ mod tests {
             }
             other => panic!("expected Api, got {other:?}"),
         }
+    }
+
+    fn run_thumb(
+        instr: u16,
+        setup: impl FnOnce(&mut Cpu, &mut Memory),
+    ) -> (Cpu, Memory, StepOutcome) {
+        let mut cpu = Cpu::new(CODE | 1);
+        let mut mem = Memory::new(0x10000);
+        mem.write16(CODE, instr).unwrap();
+        setup(&mut cpu, &mut mem);
+        let outcome = cpu.step(&mut mem);
+        (cpu, mem, outcome)
+    }
+
+    #[test]
+    fn thumb_push_stores_registers_and_updates_sp() {
+        // PUSH {r4, lr}
+        let (cpu, mem, outcome) = run_thumb(0xB510, |cpu, _| {
+            cpu.regs[13] = CODE + 0x100;
+            cpu.regs[4] = 0x1234;
+            cpu.regs[14] = 0x5679;
+        });
+        assert!(matches!(outcome, StepOutcome::Ran), "got {outcome:?}");
+        assert_eq!(cpu.regs[13], CODE + 0xF8);
+        assert_eq!(mem.read32(CODE + 0xF8).unwrap(), 0x1234);
+        assert_eq!(mem.read32(CODE + 0xFC).unwrap(), 0x5679);
+        assert!(cpu.is_thumb());
+    }
+
+    #[test]
+    fn thumb_bl_sets_lr_and_keeps_thumb_state() {
+        let mut cpu = Cpu::new(CODE | 1);
+        let mut mem = Memory::new(0x10000);
+        mem.write16(CODE, 0xF000).unwrap();
+        mem.write16(CODE + 2, 0xF81C).unwrap();
+        assert!(matches!(cpu.step(&mut mem), StepOutcome::Ran));
+        assert!(matches!(cpu.step(&mut mem), StepOutcome::Ran));
+        assert_eq!(cpu.pc(), CODE + 0x3C);
+        assert_eq!(cpu.regs[14], CODE + 5);
+        assert!(cpu.is_thumb());
+    }
+
+    #[test]
+    fn thumb_bx_to_even_address_enters_arm_state() {
+        // BX R0
+        let (cpu, _, outcome) = run_thumb(0x4700, |cpu, _| {
+            cpu.regs[0] = CODE + 0x200;
+        });
+        assert!(matches!(outcome, StepOutcome::Ran), "got {outcome:?}");
+        assert_eq!(cpu.pc(), CODE + 0x200);
+        assert!(!cpu.is_thumb());
     }
 }

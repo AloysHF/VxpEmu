@@ -23,9 +23,9 @@ cross-compilation targets do not provide.
 |---|---|
 | `format` | Package format detection (regular / compressed / ELF `.vxp`, VRE 1.x `.axf`), zlib inflate, compressed-layout reconstruction |
 | `tags` | `VDE10` TLV tag block parsing and UCS-2 / GB18030 name decoding |
-| `loader` | ELF32/ARM header validation and PT_LOAD segment parsing |
+| `loader` | ELF32/ARM header validation, PT_LOAD segments, and ARM dynamic relocations for `ET_DYN` images |
 | `memory` | Flat little-endian guest address space (RAM, API slot region, idle marker) |
-| `cpu` | ARMv5TE user-mode interpreter: data processing, load/store, multiply, branches, API slot traps |
+| `cpu` | ARMv5TE user-mode interpreter: ARM and Thumb states, data processing, load/store, multiply, branches, API slot traps |
 | `api` | `vm_get_sym_entry` symbol-to-slot resolution table |
 | `emulator` | `VxpMachine`: package + CPU + screen + keypad + files + API bridge, boot protocol, event loop, `vm_` dispatch |
 | `display` | RGB565 framebuffer with dirty tracking, CJK text and blitting |
@@ -42,7 +42,7 @@ cross-compilation targets do not provide.
    │ format::read_package_info  (detect kind, inflate)
    ▼
 payload (ARM ELF image + resources + tag block)
-   │ loader + tag parser       (program headers, RAM size, entry point)
+   │ loader + tag parser       (program headers, relocations, RAM size, entry)
    ▼
 address space
    │ ARMv5TE interpreter (user mode, position-independent code)
@@ -86,9 +86,9 @@ is UCS-2. See [VXP Package Format](Vxp-Format.md) for the on-disk layouts.
 
 ## Testing
 
-- 41 unit tests cover format detection, the inflate path, ELF parsing, tag
-  block decoding, memory, path normalization, the vsprintf engine, and CPU
-  instruction semantics
+- 61 unit tests cover format detection, the inflate path, ELF parsing and
+  relocations, tag block decoding, memory, path normalization, the vsprintf
+  engine, save states, and ARM/Thumb CPU instruction semantics
 - Regression tests for runtime bugs assert the semantic outcome of the fix
   and are verified by temporarily reverting the fix
 - Compatibility verification uses the deterministic headless capture

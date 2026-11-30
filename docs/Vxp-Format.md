@@ -27,6 +27,15 @@ header check bits; everything starting with the ELF magic goes down the ELF
 path. `.axf` files are the plain ELF container of VRE 1.x — the extension
 is the only content-level difference from the ELF `.vxp` variant.
 
+ELF images may be `ET_EXEC` (fixed virtual addresses) or `ET_DYN`
+(position-independent). Both are mapped at the guest RAM base; `ET_DYN`
+images additionally carry `DT_REL`/`DT_JMPREL` entries. VxpEmu applies
+`R_ARM_RELATIVE`, `R_ARM_ABS32`, and `R_ARM_JUMP_SLOT` with the RAM base as
+the load bias. The C++/EH runtime imports
+(`__register_frame_info`, `__deregister_frame_info`, `_Jv_RegisterClasses`)
+resolve to no-op `BX LR` thunks; any other undefined dynamic symbol is a
+hard error rather than a null pointer.
+
 ## Tag block
 
 Regular and ELF `.vxp` packages carry a tag block of `id: u32`,

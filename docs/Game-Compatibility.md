@@ -53,8 +53,8 @@ the frame budget while their framebuffer remains blank, so they stay at
 | 截屏2023 (`①软件`) | Runs 200 frames; draws into its guest canvas but the captured pixels depend on unavailable host screen data (Boots) |
 | 测试栈内存大小 / 白跑分 (`①软件`) | Reach the frame budget; blank frame (Boots) |
 | VRE-era OperaMini / QQ2011 / QQBrowser / 手机信息查看 | Halt on a memory fault: these packages set a 2 MiB stack pointer while their tag declares a smaller RAM size (Fault) |
-| MTK魔法寿司 / Vxp资源提取器 | Loader rejects: non-`ET_EXEC` ELF variants (Loads) |
+| MTK魔法寿司 / Vxp资源提取器 | `ET_DYN` loader + Thumb bring-up: now execute 200+ guest instructions but halt on null pointers (Fault) |
 
 The next compatibility work targets the VRE stack/RAM convention and the
-non-`ET_EXEC` loader variants; see the project status notes for the active
-investigation.
+null-pointer paths exposed by the two `ET_DYN` packages; see the project
+status notes for the active investigation.

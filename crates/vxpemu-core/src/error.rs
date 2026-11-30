@@ -42,4 +42,16 @@ pub enum VxpError {
     /// A save-state snapshot could not be encoded or decoded.
     #[error("save state: {0}")]
     SaveState(String),
+
+    /// The ELF dynamic table is truncated or internally inconsistent.
+    #[error("malformed ELF dynamic table: {0}")]
+    MalformedDynamicTable(&'static str),
+
+    /// An ARM relocation type that the loader cannot apply safely.
+    #[error("unsupported ARM relocation type {0} at {1:#010x}")]
+    UnsupportedRelocation(u32, u32),
+
+    /// A dynamically imported symbol with no emulator-side implementation.
+    #[error("unsupported dynamic symbol: {0}")]
+    UnsupportedDynamicSymbol(String),
 }
