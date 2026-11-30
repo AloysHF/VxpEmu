@@ -20,6 +20,35 @@ pub struct Vfs {
     persist_root: Option<std::path::PathBuf>,
 }
 
+/// Case-insensitive wildcard match supporting `*` (any run) and `?` (one
+/// character), which is what the firmware's `find` family uses.
+fn glob_match(mask: &str, name: &str) -> bool {
+    let mask: Vec<char> = mask.chars().flat_map(|c| c.to_lowercase()).collect();
+    let name: Vec<char> = name.chars().flat_map(|c| c.to_lowercase()).collect();
+    let (mut m, mut n) = (0usize, 0usize);
+    let (mut star, mut mark) = (usize::MAX, 0usize);
+    while n < name.len() {
+        if m < mask.len() && (mask[m] == '?' || mask[m] == name[n]) {
+            m += 1;
+            n += 1;
+        } else if m < mask.len() && mask[m] == '*' {
+            star = m;
+            mark = n;
+            m += 1;
+        } else if star != usize::MAX {
+            m = star + 1;
+            mark += 1;
+            n = mark;
+        } else {
+            return false;
+        }
+    }
+    while m < mask.len() && mask[m] == '*' {
+        m += 1;
+    }
+    m == mask.len()
+}
+
 impl Vfs {
     pub fn new() -> Self {
         Self::default()
@@ -87,14 +116,27 @@ impl Vfs {
     /// case-insensitive; keys fold to lower case.
     /// Normalize a guest path to a canonical internal key.
     ///
-    /// Guest paths use forward slashes, the phone file systems are
-    /// case-insensitive, and the drive-letter prefix ("A:/") folds into a
-    /// plain "a" directory segment so persistence roots line up.
+    /// Guest paths use forward slashes and the phone file systems are
+    /// case-insensitive. A drive-letter prefix names the same internal
+    /// storage whatever letter the guest picked, so `A:\MRE\x.dat` and
+    /// `/MRE/x.dat` must fold onto one key — otherwise a file the guest
+    /// wrote as `A:\...` is invisible to the path it later reads without a
+    /// drive.
     fn normalize(path: &str) -> String {
-        path.trim_start_matches('/')
+        let path = path
+            .trim_start_matches('/')
             .replace('\\', "/")
-            .to_ascii_lowercase()
-            .replacen(":/", "/", 1)
+            .to_ascii_lowercase();
+        let bytes = path.as_bytes();
+        let without_drive = if bytes.len() >= 2
+            && bytes[0].is_ascii_alphabetic()
+            && (bytes[1] == b':' || (bytes[1] == b'/' && bytes.len() == 2))
+        {
+            &path[2..]
+        } else {
+            path.as_str()
+        };
+        without_drive.trim_start_matches('/').to_string()
     }
 
     /// Write or overwrite a file.
@@ -137,6 +179,26 @@ impl Vfs {
         self.files
             .get(&Self::normalize(path))
             .map(|d| d.len() as u32)
+    }
+
+    /// Directory enumeration for `vm_find_first`.
+    ///
+    /// `pattern` is a guest path whose final segment may contain `*` and `?`
+    /// wildcards; every file directly inside the pattern's directory that
+    /// matches is returned as `(path, size)` sorted by path.
+    pub fn find(&self, pattern: &str) -> Vec<(String, u32)> {
+        let key = Self::normalize(pattern);
+        let (dir, mask) = match key.rfind('/') {
+            Some(index) => (&key[..index + 1], &key[index + 1..]),
+            None => ("", key.as_str()),
+        };
+        self.files
+            .iter()
+            .filter(|(path, _)| path.starts_with(dir))
+            .filter(|(path, _)| !path[dir.len()..].contains('/'))
+            .filter(|(path, _)| glob_match(mask, &path[dir.len()..]))
+            .map(|(path, data)| (path.clone(), data.len() as u32))
+            .collect()
     }
 
     /// Read up to `size` bytes from `offset`, truncating at EOF.
@@ -206,5 +268,25 @@ mod tests {
         vfs.write("/MRE/app/data.bin", b"hello".to_vec());
         assert!(vfs.exists("MRE\\app\\data.bin"));
         assert_eq!(vfs.read("/mre/app/data.bin").unwrap(), b"hello");
+    }
+
+    #[test]
+    fn find_filters_by_wildcard() {
+        let mut vfs = Vfs::new();
+        vfs.write("/MRE/save/a.dat", b"1234".to_vec());
+        vfs.write("/MRE/save/b.dat", b"12".to_vec());
+        vfs.write("/MRE/save/nested/c.dat", b"1".to_vec());
+        let found = vfs.find("A:\\MRE\\save\\*.dat");
+        let keys: Vec<&str> = found.iter().map(|(path, _)| path.as_str()).collect();
+        assert_eq!(keys, vec!["mre/save/a.dat", "mre/save/b.dat"]);
+        assert_eq!(found[0].1, 4);
+    }
+
+    #[test]
+    fn glob_matches_question_and_star() {
+        assert!(glob_match("*.*", "a.dat"));
+        assert!(glob_match("a?c", "abc"));
+        assert!(!glob_match("a?c", "abbc"));
+        assert!(glob_match("*", "anything"));
     }
 }
