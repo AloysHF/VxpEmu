@@ -74,6 +74,51 @@ const API_SCRATCH_SIZE: u32 = 0x1000;
 /// a pointer. Feature-phone resources stay far below this.
 const MAX_GUEST_IMAGE_BYTES: usize = 4 * 1024 * 1024;
 
+/// Search limit for the C runtime's NUL-terminated string primitives.
+///
+/// The guest is responsible for termination; the cap only keeps a missing
+/// terminator from walking the whole address space. Longest strings the
+/// firmware handles are localized labels, so a 4 KiB window covers them.
+const STRING_SCAN_LIMIT: u32 = 4096;
+
+/// Upper bound for one `memcpy`/`memset` the C runtime performs on the
+/// guest's behalf, so a bogus size cannot allocate arbitrary host memory.
+const MEMORY_MOVE_LIMIT: u32 = 1024 * 1024;
+
+/// Draw entry points that may target the screen before any layer exists.
+///
+/// VRE 1.x titles draw straight to the framebuffer with handle 0 and never
+/// call `vm_graphic_create_layer`. Without a canvas those pixels are
+/// dropped and the frame stays blank, so the primary canvas is materialised
+/// ahead of the first such call. Titles that do create layers are
+/// unaffected: the list is only consulted while none exists.
+const DRAWS_TO_SCREEN: &[&str] = &[
+    "vm_graphic_fillrect",
+    "vm_graphic_fill_rect",
+    "vm_graphic_fill_rect_ex",
+    "vm_graphic_drawtext",
+    "vm_graphic_textout",
+    "vm_graphic_textout_to_layer",
+    "vm_graphic_set_pixel",
+    "vm_graphic_line",
+    "vm_graphic_line_ex",
+    "vm_graphic_rect",
+    "vm_graphic_rect_ex",
+    "vm_graphic_roundrect",
+    "vm_graphic_fill_roundrect",
+    "vm_graphic_polygon",
+    "vm_graphic_fill_polygon",
+    "vm_graphic_gradient_paint_rect",
+    "vm_graphic_clear_layer_bg",
+    "vm_graphic_blt",
+    "vm_graphic_bitblt",
+    "vm_graphic_blt_ex",
+    "vm_dd_blt",
+    "vm_dd_fillrect",
+    "vm_graphic_draw_image",
+    "vm_graphic_draw_image_ex",
+];
+
 /// Colour key reserved for transparent image pixels. RGB565 has no alpha
 /// channel, so the blitter compares against this marker instead.
 const TRANSPARENT_KEY: u16 = 0xF81F;
@@ -1353,13 +1398,15 @@ impl VxpMachine {
                 buffer: vec![0; usize::from(w) * usize::from(h)],
                 transparent_color: u32::MAX,
                 guest_buf: ptr,
-                guest_buf_used: true,
+                // Not `true`: the guest has not been handed this buffer, so
+                // the pixels only exist host-side. Reading the (zeroed) guest
+                // block back would erase everything drawn through the API.
+                guest_buf_used: false,
                 alpha: 0xFF,
             });
             self.active_layer = 0;
         }
         let layer = self.layers.first_mut()?;
-        layer.guest_buf_used = true;
         Some(layer.guest_buf)
     }
 
@@ -1373,6 +1420,19 @@ impl VxpMachine {
         if self.layers.get(handle as usize).is_none() {
             self.ensure_primary_canvas();
         }
+    }
+
+    /// Hand the primary canvas pointer to the guest, marking it for read-back.
+    ///
+    /// Only the buffer getters call this: once a title holds the pointer it
+    /// may draw into guest RAM directly, so the next frame has to copy those
+    /// pixels back before compositing.
+    fn lend_primary_canvas(&mut self) -> u32 {
+        let ptr = self.ensure_primary_canvas().unwrap_or(0);
+        if let Some(layer) = self.layers.first_mut() {
+            layer.guest_buf_used = ptr != 0;
+        }
+        ptr
     }
 
     /// Decode an image stream from guest memory and cache it.
@@ -1804,6 +1864,79 @@ impl VxpMachine {
         }
     }
 
+    /// Byte-wise `strcmp` over two guest strings, returning the usual
+    /// negative/zero/positive result in two's complement.
+    fn compare_narrow(&self, lhs: u32, rhs: u32, limit: usize) -> u32 {
+        for index in 0..limit {
+            let a = self
+                .memory
+                .read8(lhs.wrapping_add(index as u32))
+                .unwrap_or(0);
+            let b = self
+                .memory
+                .read8(rhs.wrapping_add(index as u32))
+                .unwrap_or(0);
+            if a != b {
+                return (i32::from(a) - i32::from(b)) as u32;
+            }
+            if a == 0 {
+                break;
+            }
+        }
+        0
+    }
+
+    /// Unit-wise `wstrcmp` over two guest wide strings.
+    fn compare_wide(&self, lhs: u32, rhs: u32, limit: u32) -> u32 {
+        for index in 0..limit {
+            let at = index.wrapping_mul(2);
+            let a = self.memory.read16(lhs.wrapping_add(at)).unwrap_or(0);
+            let b = self.memory.read16(rhs.wrapping_add(at)).unwrap_or(0);
+            if a != b {
+                return (i32::from(a) - i32::from(b)) as u32;
+            }
+            if a == 0 {
+                break;
+            }
+        }
+        0
+    }
+
+    /// Copy a NUL-terminated byte string and return the bytes copied, not
+    /// counting the terminator.
+    fn copy_narrow(&mut self, dst: u32, src: u32, limit: u32) -> u32 {
+        let length = self.guest_strlen(src, limit);
+        let mut buffer = vec![0u8; length as usize];
+        self.memory.read_bytes(src, &mut buffer);
+        buffer.push(0);
+        self.memory.write_bytes(dst, &buffer).ok();
+        length
+    }
+
+    /// Length in bytes of a NUL-terminated guest byte string.
+    fn guest_strlen(&self, ptr: u32, max: u32) -> u32 {
+        (0..max)
+            .take_while(|i| {
+                matches!(
+                    self.memory.read8(ptr.wrapping_add(*i)),
+                    Ok(byte) if byte != 0
+                )
+            })
+            .count() as u32
+    }
+
+    /// Length in UCS-2 units of a NUL-terminated guest wide string.
+    fn guest_wstrlen(&self, ptr: u32, max: u32) -> u32 {
+        (0..max)
+            .take_while(|i| {
+                matches!(
+                    self.memory.read16(ptr.wrapping_add(i.wrapping_mul(2))),
+                    Ok(unit) if unit != 0
+                )
+            })
+            .count() as u32
+    }
+
     /// Read a NUL-terminated guest byte string, capped at `max` bytes.
     fn read_guest_cstr(&self, ptr: u32, max: usize) -> String {
         String::from_utf8_lossy(&self.read_guest_bytes(ptr, max)).into_owned()
@@ -1927,6 +2060,12 @@ impl VxpMachine {
 
     fn dispatch_api_impl(&mut self, call: ApiCall, name: &str) -> ApiDispatch {
         let name = name.to_owned();
+
+        // Screen-addressed draws need a canvas to land on before the first
+        // one arrives; see `DRAWS_TO_SCREEN`.
+        if self.layers.is_empty() && DRAWS_TO_SCREEN.contains(&name.as_str()) {
+            self.ensure_primary_canvas();
+        }
 
         match name.as_str() {
             // vm_reg_sysevt_callback(VM_SYS_EVT_CB_FUNC cb) -> success.
@@ -2328,7 +2467,7 @@ impl VxpMachine {
                     layer.guest_buf_used = true;
                     layer.guest_buf
                 } else {
-                    self.ensure_primary_canvas().unwrap_or(0)
+                    self.lend_primary_canvas()
                 };
                 self.cpu.regs[0] = ptr;
                 self.cpu.set_pc(self.cpu.regs[14]);
@@ -2343,7 +2482,7 @@ impl VxpMachine {
                 let ptr = if self.image_by_canvas(call.r0).is_some() {
                     call.r0
                 } else {
-                    self.ensure_primary_canvas().unwrap_or(0)
+                    self.lend_primary_canvas()
                 };
                 self.cpu.regs[0] = ptr;
                 self.cpu.set_pc(self.cpu.regs[14]);
@@ -2868,6 +3007,137 @@ impl VxpMachine {
             }
             "srand" | "rand" => {
                 self.cpu.regs[0] = 0;
+                self.cpu.set_pc(self.cpu.regs[14]);
+                return ApiDispatch::Continue;
+            }
+            // ---- C runtime string and memory primitives ----------------
+            //
+            // VRE 1.x titles link the firmware's C runtime directly, so these
+            // symbols carry their plain C names instead of the `vm_` prefix.
+            // Sizes are byte counts and pointers are guest addresses, as in C;
+            // the `w*` forms work on UCS-2 units but still report and accept
+            // byte counts, which is the convention the wide-string sizes in
+            // vmio.h/vmstdlib.h follow.
+            "strlen" => {
+                self.cpu.regs[0] = self.guest_strlen(call.r0, STRING_SCAN_LIMIT);
+                self.cpu.set_pc(self.cpu.regs[14]);
+                return ApiDispatch::Continue;
+            }
+            "strcmp" => {
+                self.cpu.regs[0] =
+                    self.compare_narrow(call.r0, call.r1, STRING_SCAN_LIMIT as usize);
+                self.cpu.set_pc(self.cpu.regs[14]);
+                return ApiDispatch::Continue;
+            }
+            "strncmp" => {
+                let limit = self.stack_word(0).unwrap_or(0).min(STRING_SCAN_LIMIT);
+                self.cpu.regs[0] = self.compare_narrow(call.r0, call.r1, limit as usize);
+                self.cpu.set_pc(self.cpu.regs[14]);
+                return ApiDispatch::Continue;
+            }
+            "strcpy" => {
+                self.copy_narrow(call.r0, call.r1, STRING_SCAN_LIMIT);
+                self.cpu.regs[0] = call.r0;
+                self.cpu.set_pc(self.cpu.regs[14]);
+                return ApiDispatch::Continue;
+            }
+            // strncpy pads with zeros up to `n` when the source is shorter,
+            // so it needs the count rather than stopping at the terminator.
+            "strncpy" => {
+                let limit = self.stack_word(0).unwrap_or(0).min(STRING_SCAN_LIMIT);
+                let mut buffer = vec![0u8; limit as usize];
+                let mut copied = 0usize;
+                while copied < buffer.len() {
+                    match self.memory.read8(call.r1.wrapping_add(copied as u32)) {
+                        Ok(0) | Err(_) => break,
+                        Ok(byte) => buffer[copied] = byte,
+                    }
+                    copied += 1;
+                }
+                self.memory.write_bytes(call.r0, &buffer).ok();
+                self.cpu.regs[0] = call.r0;
+                self.cpu.set_pc(self.cpu.regs[14]);
+                return ApiDispatch::Continue;
+            }
+            "strcat" => {
+                let at = call
+                    .r0
+                    .wrapping_add(self.guest_strlen(call.r0, STRING_SCAN_LIMIT));
+                self.copy_narrow(at, call.r1, STRING_SCAN_LIMIT);
+                self.cpu.regs[0] = call.r0;
+                self.cpu.set_pc(self.cpu.regs[14]);
+                return ApiDispatch::Continue;
+            }
+            "strchr" => {
+                let needle = call.r1 as u8;
+                let length = self.guest_strlen(call.r0, STRING_SCAN_LIMIT);
+                let mut found = 0;
+                for index in 0..=length {
+                    if self.memory.read8(call.r0.wrapping_add(index)).ok() == Some(needle) {
+                        found = call.r0.wrapping_add(index);
+                        break;
+                    }
+                }
+                self.cpu.regs[0] = found;
+                self.cpu.set_pc(self.cpu.regs[14]);
+                return ApiDispatch::Continue;
+            }
+            "wstrlen" => {
+                self.cpu.regs[0] = self.guest_wstrlen(call.r0, STRING_SCAN_LIMIT) * 2;
+                self.cpu.set_pc(self.cpu.regs[14]);
+                return ApiDispatch::Continue;
+            }
+            "wstrcmp" => {
+                self.cpu.regs[0] = self.compare_wide(call.r0, call.r1, STRING_SCAN_LIMIT);
+                self.cpu.set_pc(self.cpu.regs[14]);
+                return ApiDispatch::Continue;
+            }
+            "wstrncmp" => {
+                let limit = self.stack_word(0).unwrap_or(0).min(STRING_SCAN_LIMIT) / 2;
+                self.cpu.regs[0] = self.compare_wide(call.r0, call.r1, limit);
+                self.cpu.set_pc(self.cpu.regs[14]);
+                return ApiDispatch::Continue;
+            }
+            "wstrcat" => {
+                let at = call.r0.wrapping_add(
+                    self.guest_wstrlen(call.r0, STRING_SCAN_LIMIT)
+                        .wrapping_mul(2),
+                );
+                let text = self.read_guest_ucs2_path(call.r1, 4096);
+                self.write_guest_ucs2(at, &text, 4096);
+                self.cpu.regs[0] = call.r0;
+                self.cpu.set_pc(self.cpu.regs[14]);
+                return ApiDispatch::Continue;
+            }
+            "memset" | "wmemset" => {
+                let count = self.stack_word(0).unwrap_or(0).min(MEMORY_MOVE_LIMIT);
+                let buffer = vec![call.r2 as u8; count as usize];
+                self.memory.write_bytes(call.r0, &buffer).ok();
+                self.cpu.regs[0] = call.r0;
+                self.cpu.set_pc(self.cpu.regs[14]);
+                return ApiDispatch::Continue;
+            }
+            "memcpy" | "memmove" | "wmemcpy" => {
+                let count = self.stack_word(0).unwrap_or(0).min(MEMORY_MOVE_LIMIT);
+                let mut buffer = vec![0u8; count as usize];
+                self.memory.read_bytes(call.r1, &mut buffer);
+                self.memory.write_bytes(call.r0, &buffer).ok();
+                self.cpu.regs[0] = call.r0;
+                self.cpu.set_pc(self.cpu.regs[14]);
+                return ApiDispatch::Continue;
+            }
+            "memcmp" => {
+                let count = self.stack_word(0).unwrap_or(0).min(MEMORY_MOVE_LIMIT);
+                let mut lhs = vec![0u8; count as usize];
+                let mut rhs = vec![0u8; count as usize];
+                self.memory.read_bytes(call.r0, &mut lhs);
+                self.memory.read_bytes(call.r1, &mut rhs);
+                let value = lhs
+                    .iter()
+                    .zip(rhs.iter())
+                    .find_map(|(a, b)| (a != b).then(|| i32::from(*a) - i32::from(*b)))
+                    .unwrap_or(0);
+                self.cpu.regs[0] = value as u32;
                 self.cpu.set_pc(self.cpu.regs[14]);
                 return ApiDispatch::Continue;
             }

@@ -48,6 +48,8 @@ mod cpsr {
     pub const Z: u32 = 1 << 30;
     pub const C: u32 = 1 << 29;
     pub const V: u32 = 1 << 28;
+    /// Sticky saturation flag set by the halfword multiply-accumulate forms.
+    pub const Q: u32 = 1 << 27;
     pub const T: u32 = 1 << 5;
     pub const NZCV: u32 = N | Z | C | V;
 }
@@ -387,6 +389,16 @@ impl Cpu {
         if bits & 0x90 == 0x90 && bits >> 22 & 0x3F == 0 {
             return self.multiply(bits);
         }
+        // Halfword multiply family: bits[27:23] = 0b00010 with bit 20 clear
+        // and the `1yx0` marker at bits[7:4]. These share quadrant 000 with
+        // data processing — `TST` and friends sit at bits[22:20] = 1xx — so
+        // bit 20 has to be part of the test, while bits[22:21] pick the form.
+        // Without this branch SMULbb decodes as whatever the data-processing
+        // field says (CMN), silently leaving the destination register at its
+        // previous value.
+        if bits & 0x0F90_0090 == 0x0100_0080 {
+            return self.halfword_multiply(bits);
+        }
         // SWP / SWPB: cond 0001 0000 B 00 Rn Rd 0000 1001 Rm. Checked before
         // the halfword path because both share the bit-7/bit-4 marker, and
         // only SWP has the 0000 1001 tail.
@@ -684,6 +696,78 @@ impl Cpu {
             self.cpsr = (self.cpsr & !(cpsr::N | cpsr::Z))
                 | (result & cpsr::N)
                 | u32::from(result == 0) << 30;
+        }
+        Ok(self.regs[15] + 4)
+    }
+
+    /// Halfword multiply family introduced by ARMv5TE.
+    ///
+    /// `bits[27:23] == 0b00010` with bit 20 clear selects the space,
+    /// `bits[7:4]` is `1 y x 0` (`x` picks the top half of `Rm`, `y` the top
+    /// half of `Rs`), and `bits[22:21]` selects the form:
+    ///
+    /// | bits[22:21] | form                                   |
+    /// |-------------|----------------------------------------|
+    /// | `00`        | `SMLAxy`  — `Rd = Rm*Rs + Ra`          |
+    /// | `01`        | `SMLAWy` / `SMULWy` — word by half     |
+    /// | `10`        | `SMLALxy` — 64-bit accumulate          |
+    /// | `11`        | `SMULxy`  — `Rd = Rm*Rs`               |
+    fn halfword_multiply(&mut self, bits: u32) -> Result<u32, StepError> {
+        let rd = (bits >> 16) & 0xF;
+        let ra = (bits >> 12) & 0xF;
+        let rs_field = (bits >> 8) & 0xF;
+        let rm_field = bits & 0xF;
+        // Only the destination is checked: writing PC from a multiply is
+        // UNPREDICTABLE, while a 15 in a source field would just read the
+        // program counter, which the ARM ARM also leaves UNPREDICTABLE but
+        // which no toolchain emits.
+        if rd == 15 {
+            return Err(StepError::Unimplemented("halfword multiply with PC"));
+        }
+        let rs = self.regs[rs_field as usize];
+        let rm = self.regs[rm_field as usize];
+        let top_rs = bits >> 6 & 1 != 0;
+        let top_rm = bits >> 5 & 1 != 0;
+        // The halfword operands are signed, so a top-half read has to be
+        // interpreted as `i16` before widening back to 32 bits.
+        let half = |value: u32, top: bool| -> i32 {
+            if top {
+                i32::from((value >> 16) as i16)
+            } else {
+                i32::from(value as i16)
+            }
+        };
+        let product = half(rm, top_rm).wrapping_mul(half(rs, top_rs));
+
+        match (bits >> 21) & 3 {
+            0 => {
+                let accumulator = self.regs[ra as usize] as i32;
+                let (result, overflow) = product.overflowing_add(accumulator);
+                self.regs[rd as usize] = result as u32;
+                if overflow {
+                    self.cpsr |= cpsr::Q;
+                }
+            }
+            1 => {
+                // Word-by-half: the full 32-bit `Rm` against one signed
+                // halfword of `Rs`, keeping the high half of the product.
+                let wide = (rm as i32).wrapping_mul(half(rs, top_rs)) >> 16;
+                let result = if bits >> 5 & 1 != 0 {
+                    wide
+                } else {
+                    wide.wrapping_add(self.regs[ra as usize] as i32)
+                };
+                self.regs[rd as usize] = result as u32;
+            }
+            2 => {
+                // SMLALxy accumulates into a pair given as RdHi:RdLo.
+                let accumulator =
+                    (u64::from(self.regs[rd as usize]) << 32) | u64::from(self.regs[ra as usize]);
+                let result = accumulator.wrapping_add(product as i64 as u64);
+                self.regs[ra as usize] = result as u32;
+                self.regs[rd as usize] = (result >> 32) as u32;
+            }
+            _ => self.regs[rd as usize] = product as u32,
         }
         Ok(self.regs[15] + 4)
     }
@@ -1845,6 +1929,99 @@ mod tests {
         assert!(matches!(outcome, StepOutcome::Ran), "got {outcome:?}");
         assert_eq!(cpu.pc(), CODE + 0x200);
         assert!(!cpu.is_thumb());
+    }
+
+    /// Build a halfword multiply: `form` is bits[22:21], `y`/`x` select the
+    /// top halves of `Rs` and `Rm`.
+    fn halfword_mul(form: u32, y: bool, x: bool, rd: u32, ra: u32, rs: u32, rm: u32) -> u32 {
+        0xE000_0000
+            | (1 << 24)
+            | (form << 21)
+            | (rd << 16)
+            | (ra << 12)
+            | (rs << 8)
+            | (1 << 7)
+            | (u32::from(y) << 6)
+            | (u32::from(x) << 5)
+            | rm
+    }
+
+    #[test]
+    fn smulbb_multiplies_the_low_halves() {
+        // The VRE toolchain emits this everywhere; before it decoded, the
+        // instruction fell through to data processing and left Rd untouched.
+        let (cpu, _, outcome) = run(halfword_mul(3, false, false, 6, 0, 0, 5), |cpu, _| {
+            // Only the bottom halves count, so the top of R5 must be ignored.
+            cpu.regs[5] = 0x0003_0004;
+            cpu.regs[0] = 0x0002_0007;
+        });
+        assert!(matches!(outcome, StepOutcome::Ran), "got {outcome:?}");
+        assert_eq!(cpu.regs[6], 28, "smulbb takes the bottom half of both");
+    }
+
+    #[test]
+    fn smulxy_selects_the_requested_halves_and_keeps_the_sign() {
+        // smultt: both top halves, and a negative halfword must sign-extend.
+        let (cpu, _, _) = run(halfword_mul(3, true, true, 2, 0, 1, 3), |cpu, _| {
+            cpu.regs[3] = 0xFFFF_0000;
+            cpu.regs[1] = 0x0002_0000;
+        });
+        assert_eq!(cpu.regs[2], (-1i32 * 2i32) as u32, "smultt r2, r3, r1");
+
+        let (cpu, _, _) = run(halfword_mul(3, false, true, 2, 0, 1, 3), |cpu, _| {
+            // `x` picks the top half of Rm (r3), `y` the bottom of Rs (r1).
+            cpu.regs[3] = 0x0005_0003;
+            cpu.regs[1] = 0x0000_0004;
+        });
+        assert_eq!(cpu.regs[2], 20, "smulbt reads the top half of Rm only");
+    }
+
+    #[test]
+    fn smlabb_accumulates_into_ra() {
+        let (cpu, _, _) = run(halfword_mul(0, false, false, 1, 2, 3, 4), |cpu, _| {
+            cpu.regs[4] = 0x0000_0005;
+            cpu.regs[3] = 0x0000_0006;
+            cpu.regs[2] = 100;
+        });
+        assert_eq!(cpu.regs[1], 130, "30 + the accumulator in Ra");
+    }
+
+    #[test]
+    fn smlalxy_accumulates_into_the_register_pair() {
+        // RdHi = r1, RdLo = r0, both halves of 0x7fff times 0x7fff.
+        let (cpu, _, _) = run(halfword_mul(2, false, false, 1, 0, 3, 4), |cpu, _| {
+            cpu.regs[4] = 0x0000_7FFF;
+            cpu.regs[3] = 0x0000_7FFF;
+            cpu.regs[0] = 1;
+            cpu.regs[1] = 0;
+        });
+        let expected = 0x7FFFi64 * 0x7FFFi64 + 1;
+        assert_eq!(cpu.regs[0], expected as u32);
+        assert_eq!(cpu.regs[1], (expected >> 32) as u32);
+    }
+
+    #[test]
+    fn smlawy_keeps_the_high_half_of_the_wide_product() {
+        let (cpu, _, _) = run(halfword_mul(1, false, false, 1, 2, 3, 4), |cpu, _| {
+            cpu.regs[4] = 0x0002_0000;
+            cpu.regs[3] = 0x0000_0003;
+            cpu.regs[2] = 7;
+        });
+        // (0x20000 * 3) >> 16 == 6, plus the accumulator.
+        assert_eq!(cpu.regs[1], 13, "smlawb r1, r4, r3, r2");
+    }
+
+    #[test]
+    fn tst_is_not_decoded_as_a_halfword_multiply() {
+        // 0xE1100FA3 is `tst r0, r3, lsr #31`; it shares bits[27:23] with the
+        // multiply space and only bit 20 (the S bit) separates them.
+        let (cpu, _, outcome) = run(0xE110_0FA3, |cpu, _| {
+            cpu.regs[0] = 0x8000_0000;
+            cpu.regs[3] = 0x8000_0000;
+        });
+        assert!(matches!(outcome, StepOutcome::Ran), "got {outcome:?}");
+        assert_eq!(cpu.regs[3], 0x8000_0000, "TST must not write its operand");
+        assert_ne!(cpu.cpsr & cpsr::Z, 0, "TST sets Z when the AND is zero");
     }
 }
 
