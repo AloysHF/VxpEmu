@@ -385,8 +385,14 @@ impl Cpu {
             // Bit 0 selects Thumb state; `set_pc` handles the transition.
             return Ok(target);
         }
-        // Multiply family: bits[27:22] all zero with the 1001 tail.
-        if bits & 0x90 == 0x90 && bits >> 22 & 0x3F == 0 {
+        // Multiply family, marked by an exact `1001` tail in bits[7:4] and
+        // bits[27:23] either all zero (MUL/MLA) or `00001` (the long forms,
+        // which is bit 23). Testing bits[27:22] for zero instead — as this
+        // once did — throws away every UMULL/SMULL/SMLAL, and those then
+        // read as halfword transfers and fault on a nonsense address.
+        // Bit 7 discriminates against the register-shifted data-processing
+        // forms, which always leave it clear.
+        if bits & 0xF0 == 0x90 && bits >> 23 & 0x1F <= 1 {
             return self.multiply(bits);
         }
         // Halfword multiply family: bits[27:23] = 0b00010 with bit 20 clear
@@ -637,8 +643,8 @@ impl Cpu {
         Ok(self.regs[15] + 4)
     }
 
-    /// Multiply family (MUL/MLA/SMULL/UMULL/SMLAL/UMLAL), identified by
-    /// bits[27:22] all zero with the 1001 tail.
+    /// Multiply family (MUL/MLA/SMULL/UMULL/SMLAL/UMLAL), identified by an
+    /// exact 1001 tail with bits[27:23] of `00000` or `00001`.
     fn multiply(&mut self, bits: u32) -> Result<u32, StepError> {
         let accumulate = bits >> 21 & 1 != 0;
         let s_flag = bits >> 20 & 1 != 0;
@@ -1966,7 +1972,7 @@ mod tests {
             cpu.regs[3] = 0xFFFF_0000;
             cpu.regs[1] = 0x0002_0000;
         });
-        assert_eq!(cpu.regs[2], (-1i32 * 2i32) as u32, "smultt r2, r3, r1");
+        assert_eq!(cpu.regs[2], -2i32 as u32, "smultt r2, r3, r1");
 
         let (cpu, _, _) = run(halfword_mul(3, false, true, 2, 0, 1, 3), |cpu, _| {
             // `x` picks the top half of Rm (r3), `y` the bottom of Rs (r1).

@@ -4124,7 +4124,9 @@ impl VxpMachine {
             }
             // ---- Graphics completion -------------------------------
             // vm_graphic_set_layer_opacity(handle, alpha) -> 0.
-            "vm_graphic_set_layer_opacity" => {
+            // Both spellings set the same per-layer alpha byte: the SDK
+            // calls it layer opacity, VRE 1.x calls it alpha blending.
+            "vm_graphic_set_layer_opacity" | "vm_graphic_set_alpha_blending_layer" => {
                 let handle = call.r0 as usize;
                 if let Some(layer) = self.layers.get_mut(handle) {
                     layer.alpha = call.r1.min(0xFF) as u8;
@@ -4264,6 +4266,76 @@ impl VxpMachine {
             // Time zone offset in hours, as a float bit pattern.
             "vm_get_sys_time_zone" => {
                 self.cpu.regs[0] = 0f32.to_bits();
+                self.cpu.set_pc(self.cpu.regs[14]);
+                return ApiDispatch::Continue;
+            }
+            // vm_graphic_polygon(VMINT handle, vm_graphic_point* points,
+            // VMINT count) strokes the outline of the same point list
+            // vm_graphic_fill_polygon fills.
+            "vm_graphic_polygon" => {
+                self.ensure_layer(call.r0);
+                let mut points = Vec::new();
+                for index in 0..call.r2.min(64) {
+                    let x = self.memory.read32(call.r1 + index * 8).unwrap_or(0) as i16 as i32;
+                    let y = self.memory.read32(call.r1 + index * 8 + 4).unwrap_or(0) as i16 as i32;
+                    points.push((x, y));
+                }
+                let color = self.global_color;
+                if let Some(layer) = self.layers.get_mut(self.active_layer) {
+                    let mut canvas = CanvasMut {
+                        buffer: &mut layer.buffer,
+                        width: layer.w,
+                        height: layer.h,
+                    };
+                    for pair in points.windows(2) {
+                        canvas.line(pair[0].0, pair[0].1, pair[1].0, pair[1].1, color);
+                    }
+                    if let (Some(first), Some(last)) = (points.first(), points.last()) {
+                        canvas.line(last.0, last.1, first.0, first.1, color);
+                    }
+                }
+                self.cpu.regs[0] = 0;
+                self.cpu.set_pc(self.cpu.regs[14]);
+                return ApiDispatch::Continue;
+            }
+            // vm_graphic_setpixel(VMINT x, VMINT y, VMUINT16 color): the
+            // VRE 1.x spelling takes no layer handle and paints whichever
+            // layer is active.
+            "vm_graphic_setpixel" => {
+                self.ensure_layer(0);
+                let (x, y) = (call.r0 as i16 as i32, call.r1 as i16 as i32);
+                let color = call.r2 as u16;
+                if let Some(layer) = self.layers.get_mut(self.active_layer) {
+                    CanvasMut {
+                        buffer: &mut layer.buffer,
+                        width: layer.w,
+                        height: layer.h,
+                    }
+                    .put(x, y, color);
+                }
+                self.cpu.regs[0] = 0;
+                self.cpu.set_pc(self.cpu.regs[14]);
+                return ApiDispatch::Continue;
+            }
+            // Language id for the GMobi runtime. vm_language_t only defines
+            // ENGLISH = 0 in vmchset.h, which is also what vm_get_language
+            // reports, so the two stay consistent.
+            "vm_get_gmobi_language" => {
+                self.cpu.regs[0] = 0;
+                self.cpu.set_pc(self.cpu.regs[14]);
+                return ApiDispatch::Continue;
+            }
+            // Host-side services that only need acknowledging: an IME redraw
+            // request, a language-pack teardown, a cancelled HTTP request and
+            // the contact/phonelog database. None of them produce data the
+            // title draws from, and halting on them would strand a game on a
+            // path it takes unconditionally.
+            "vm_editor_redraw_ime_screen"
+            | "vm_mul_lang_deinit"
+            | "vm_cancel_asyn_http_req"
+            | "vm_phb_get_used_contacts_count" => {
+                log::debug!("acknowledged host service: {name}");
+                self.cpu.regs[0] = 0;
                 self.cpu.set_pc(self.cpu.regs[14]);
                 return ApiDispatch::Continue;
             }
