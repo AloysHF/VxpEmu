@@ -1,15 +1,40 @@
 //! VxpEmu standalone desktop frontend.
 //!
-//! Loads a `.vxp`/`.axf` application package and runs the emulated feature
-//! phone. Headless mode (`--info`, `--screenshot`) drives deterministic
-//! package inspection and screenshot capture for the compatibility corpus;
-//! the minifb window lands with the framebuffer-producing interpreter.
+//! Loads a `.vxp`/`.axf` application package and displays the emulated
+//! feature-phone screen in a minifb window. Headless modes (`--info`,
+//! `--headless`, `--exec-steps`, `--screenshot`) drive deterministic package
+//! inspection and capture for the compatibility corpus.
 
 use anyhow::{Context, Result};
 use clap::Parser;
+use minifb::{Key, Window, WindowOptions};
+use std::collections::HashSet;
 use std::path::PathBuf;
 
-use vxpemu_core::{read_package_info, VxpKey, VxpMachine};
+use vxpemu_core::{read_package_info, VxpKey, VxpMachine, FRAME_RATE};
+
+/// Host-key to guest-key mapping, following the feature-phone frontends in
+/// this emulator family: arrows move, Enter confirms, Z/X are the soft keys,
+/// and the number row drives the keypad.
+const KEY_MAP: &[(Key, VxpKey)] = &[
+    (Key::Up, VxpKey::Up),
+    (Key::Down, VxpKey::Down),
+    (Key::Left, VxpKey::Left),
+    (Key::Right, VxpKey::Right),
+    (Key::Enter, VxpKey::Ok),
+    (Key::Z, VxpKey::Lsk),
+    (Key::X, VxpKey::Rsk),
+    (Key::Key0, VxpKey::N(0)),
+    (Key::Key1, VxpKey::N(1)),
+    (Key::Key2, VxpKey::N(2)),
+    (Key::Key3, VxpKey::N(3)),
+    (Key::Key4, VxpKey::N(4)),
+    (Key::Key5, VxpKey::N(5)),
+    (Key::Key6, VxpKey::N(6)),
+    (Key::Key7, VxpKey::N(7)),
+    (Key::Key8, VxpKey::N(8)),
+    (Key::Key9, VxpKey::N(9)),
+];
 
 /// VxpEmu — Vogins VRE / MediaTek MRE (.vxp) feature-phone application emulator.
 #[derive(Debug, Parser)]
@@ -21,6 +46,18 @@ struct Args {
     /// Print package metadata and exit without running.
     #[arg(long)]
     info: bool,
+
+    /// Positive integer scale factor for the interactive window.
+    #[arg(long, default_value_t = 2, value_parser = clap::value_parser!(u32).range(1..))]
+    scale: u32,
+
+    /// Run without opening a window; print frame statistics and exit.
+    #[arg(long)]
+    headless: bool,
+
+    /// Number of frames to run in --headless mode.
+    #[arg(long, default_value_t = 60)]
+    frames: u32,
 
     /// Load the machine, run this many frames headlessly, print CPU state.
     #[arg(long, value_name = "FRAMES")]
@@ -34,8 +71,8 @@ struct Args {
     #[arg(long, value_name = "FRAMES")]
     screenshot_frames: Option<u32>,
 
-    /// Output path for the PNG captured by `--screenshot-frames`.
-    #[arg(long, value_name = "FILE")]
+    /// Save a PNG of the presented frame and exit (implies headless).
+    #[arg(short = 'S', long, value_name = "FILE")]
     screenshot: Option<PathBuf>,
 
     /// Directory where guest-created files persist across runs. Without
@@ -78,6 +115,79 @@ fn parse_press_schedule(specs: &[String]) -> Result<Vec<(u32, VxpKey)>> {
     }
     schedule.sort_by_key(|(frame, _)| *frame);
     Ok(schedule)
+}
+
+/// Nonzero-pixel and distinct-color counts used by the corpus capture gate.
+fn frame_statistics(screen: &vxpemu_core::Screen) -> (usize, usize) {
+    let mut nonzero = 0usize;
+    let mut colors = HashSet::new();
+    for px in screen.pixels() {
+        if *px != 0 {
+            nonzero += 1;
+        }
+        colors.insert(*px);
+    }
+    (nonzero, colors.len())
+}
+
+/// Expand an RGB565 pixel to the 0RGB u32 layout minifb expects.
+fn rgb565_to_0rgb(pixel: u16) -> u32 {
+    let r = ((pixel >> 11) & 0x1F) as u32;
+    let g = ((pixel >> 5) & 0x3F) as u32;
+    let b = (pixel & 0x1F) as u32;
+    0xFF00_0000 | ((r << 3) | (r >> 2)) << 16 | ((g << 2) | (g >> 4)) << 8 | ((b << 3) | (b >> 2))
+}
+
+/// Present the guest screen in an interactive window until Escape or close.
+fn run_window(machine: &mut VxpMachine, scale: u32) -> Result<()> {
+    let (width, height) = (
+        usize::from(machine.screen().width()),
+        usize::from(machine.screen().height()),
+    );
+    let title = machine
+        .package()
+        .app_name
+        .clone()
+        .unwrap_or_else(|| "VxpEmu".to_owned());
+    let mut window = Window::new(
+        &format!("VxpEmu — {title}"),
+        width * scale as usize,
+        height * scale as usize,
+        WindowOptions::default(),
+    )
+    .context("failed to open window")?;
+    window.set_target_fps(FRAME_RATE as usize);
+
+    let mut buffer = vec![0u32; width * height];
+    let mut halt_logged = false;
+
+    while window.is_open() {
+        if window.is_key_down(Key::Escape) {
+            break;
+        }
+        let held = window.get_keys();
+        for (host, guest) in KEY_MAP {
+            if held.contains(host) {
+                machine.keypad_mut().press(*guest);
+            } else {
+                machine.keypad_mut().release(*guest);
+            }
+        }
+
+        machine.run_frame();
+        if machine.halt().is_some() && !halt_logged {
+            log::warn!("guest halted; press Escape to close the window");
+            halt_logged = true;
+        }
+
+        for (output, &pixel) in buffer.iter_mut().zip(machine.screen().pixels()) {
+            *output = rgb565_to_0rgb(pixel);
+        }
+        window
+            .update_with_buffer(&buffer, width, height)
+            .context("failed to present frame")?;
+    }
+    Ok(())
 }
 
 fn main() -> Result<()> {
@@ -127,7 +237,6 @@ fn main() -> Result<()> {
             machine.boot_info.ram_size / 1024
         );
         for _ in 0..frames_total {
-            let before = machine.cpu().instructions;
             machine.run_frame();
             if args.trace {
                 let cpu = machine.cpu();
@@ -144,7 +253,6 @@ fn main() -> Result<()> {
             if machine.halt().is_some() {
                 break;
             }
-            let _ = before;
         }
         let cpu = machine.cpu();
         println!(
@@ -161,35 +269,39 @@ fn main() -> Result<()> {
         return Ok(());
     }
 
-    if let (Some(frames_total), out) = (args.screenshot_frames, args.screenshot) {
+    if let (Some(frames_total), Some(out)) = (args.screenshot_frames, args.screenshot) {
         for _ in 0..frames_total {
             machine.run_frame();
         }
         let screen = machine.screen();
-        // Corpus gates (scripts/batch-screenshots.ps1) parse this line to
-        // distinguish a rendered frame from a blank or single-color one.
-        let mut nonzero = 0usize;
-        let mut colors = std::collections::HashSet::new();
-        for px in screen.pixels() {
-            if *px != 0 {
-                nonzero += 1;
-            }
-            colors.insert(*px);
-        }
-        println!("frame nonzero={} colors={}", nonzero, colors.len());
+        let (nonzero, colors) = frame_statistics(screen);
+        println!("frame nonzero={} colors={}", nonzero, colors);
         let png = encode_png(screen)?;
-        if let Some(path) = out {
-            std::fs::write(&path, png)
-                .with_context(|| format!("writing screenshot {}", path.display()))?;
-            println!("wrote {}", path.display());
+        std::fs::write(&out, png)
+            .with_context(|| format!("writing screenshot {}", out.display()))?;
+        println!("wrote {}", out.display());
+        return Ok(());
+    }
+
+    if args.headless {
+        for _ in 0..args.frames {
+            machine.run_frame();
+        }
+        let (nonzero, colors) = frame_statistics(machine.screen());
+        println!(
+            "ran: {} frames, {} instructions, frame nonzero={} colors={}",
+            machine.frames(),
+            machine.cpu().instructions,
+            nonzero,
+            colors
+        );
+        if let Some(halt) = machine.halt() {
+            println!("halt: {halt:?}");
         }
         return Ok(());
     }
 
-    anyhow::bail!(
-        "nothing to do: pass --info for package inspection or --screenshot-frames/--screenshot \
-         for a headless run (the interactive window arrives with the interpreter)"
-    );
+    run_window(&mut machine, args.scale)
 }
 
 /// Encode the screen as an RGB8 PNG (expand RGB565 on the way out).
@@ -212,4 +324,69 @@ fn encode_png(screen: &vxpemu_core::Screen) -> Result<Vec<u8>> {
     let encoder = image::codecs::png::PngEncoder::new(&mut buf);
     encoder.write_image(&rgb, w as u32, h as u32, ExtendedColorType::Rgb8)?;
     Ok(buf)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_defaults_and_headless_flags() {
+        let args = Args::try_parse_from(["vxpemu", "app.vxp"]).unwrap();
+        assert_eq!(args.package_path, PathBuf::from("app.vxp"));
+        assert_eq!(args.scale, 2);
+        assert_eq!(args.frames, 60);
+        assert!(!args.headless);
+        assert!(!args.info);
+
+        let args = Args::try_parse_from([
+            "vxpemu",
+            "app.vxp",
+            "--headless",
+            "--frames",
+            "12",
+            "--scale",
+            "3",
+        ])
+        .unwrap();
+        assert!(args.headless);
+        assert_eq!(args.frames, 12);
+        assert_eq!(args.scale, 3);
+    }
+
+    #[test]
+    fn rejects_zero_scale() {
+        assert!(Args::try_parse_from(["vxpemu", "app.vxp", "--scale", "0"]).is_err());
+    }
+
+    #[test]
+    fn key_map_covers_feature_phone_keys() {
+        let guests: Vec<VxpKey> = KEY_MAP.iter().map(|(_, key)| *key).collect();
+        for expected in [
+            VxpKey::Up,
+            VxpKey::Down,
+            VxpKey::Left,
+            VxpKey::Right,
+            VxpKey::Ok,
+            VxpKey::Lsk,
+            VxpKey::Rsk,
+            VxpKey::N(0),
+            VxpKey::N(9),
+        ] {
+            assert!(
+                guests.contains(&expected),
+                "missing {expected:?} in KEY_MAP"
+            );
+        }
+    }
+
+    #[test]
+    fn rgb565_expands_to_opaque_0rgb() {
+        assert_eq!(rgb565_to_0rgb(0x0000), 0xFF00_0000);
+        assert_eq!(
+            rgb565_to_0rgb(0xFFFF),
+            0xFF00_0000 | (255 << 16) | (255 << 8) | 255
+        );
+        assert_eq!(rgb565_to_0rgb(0xF800), 0xFF00_0000 | (255 << 16));
+    }
 }

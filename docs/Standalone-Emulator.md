@@ -1,7 +1,8 @@
 # Standalone Emulator
 
-The `vxpemu` binary is the standalone desktop frontend. Today it operates
-headlessly; the interactive minifb window arrives with the interpreter.
+The `vxpemu` binary is the standalone desktop frontend. By default it opens
+an interactive window; headless modes provide deterministic inspection and
+capture for the compatibility corpus.
 
 ## Building
 
@@ -9,9 +10,35 @@ headlessly; the interactive minifb window arrives with the interpreter.
 cargo build --release -p vxpemu
 ```
 
-The frontend needs a Rust stable toolchain. Desktop builds pull in the
-screenshot encoder; no window system libraries are required until the
-interactive mode lands.
+The frontend needs a Rust stable toolchain plus the desktop window system
+libraries required by `minifb` (X11/ALSA on Linux). The libretro core does
+not pull these in, which is why the workspace `default-members` points at
+the core for cross-compilation.
+
+## Interactive window
+
+```bash
+vxpemu path/to/app.vxp
+vxpemu path/to/app.vxp --scale 3
+```
+
+The presented RGB565 framebuffer is scaled by `--scale` (integer, default 2)
+and shown in a window. The guest clock runs at the platform frame rate
+(30 fps). Press **Escape** or close the window to exit. If the guest halts
+on an unsupported instruction or `vm_` call, a warning is logged once and
+the last frame stays on screen.
+
+### Keyboard
+
+| Host key | Guest key |
+|---|---|
+| Arrow keys | D-pad |
+| Enter | OK / confirm |
+| Z / X | Left / right soft keys |
+| 0–9 | Number keys |
+
+Touchscreen/pen input is not mapped in the window yet; scripted headless
+runs and the libretro core cover keypad interaction for verification.
 
 ## Package inspection
 
@@ -41,14 +68,25 @@ automatically.
 ## Headless runs
 
 ```bash
+# Frame statistics, no window
+vxpemu path/to/app.vxp --headless --frames 60
+
+# PNG capture with scripted input
 vxpemu path/to/app.vxp --screenshot shot.png --screenshot-frames 200 \
   --press 30:lsk --press 65:ok
+
+# CPU trace for bring-up diagnosis
+vxpemu path/to/app.vxp --exec-steps 200 --trace
 ```
 
+- `--headless --frames N` advances N frames without a window and prints
+  frame/instruction statistics
 - `--screenshot-frames N` advances the machine N frames deterministically
-- `--screenshot FILE` writes the presented frame as an RGB PNG
+- `--screenshot FILE` (or `-S FILE`) writes the presented frame as an RGB PNG
 - `--press frame:key,...` presses keys on the given frames. Keys: `up`,
   `down`, `left`, `right`, `ok`, `lsk`, `rsk`, `0`-`9`, `star`, `pound`
+- `--exec-steps N` runs a CPU-level diagnosis; `--trace` prints each frame's
+  registers
 
 To capture a whole corpus, run `scripts/batch-screenshots.ps1
 -GameDirectory <dir>`; it builds the release binary when `-Binary` is
@@ -63,8 +101,5 @@ omitted and writes PNGs to `docs/images`.
 | `lsk` / `rsk` | Left / right soft keys |
 | `0`-`9`, `star`, `pound` | Numeric keypad |
 
-## Interactive window (planned)
-
-Once the ARM interpreter renders frames, the frontend gains a scaled
-minifb window with host-key mapping and touchscreen/pointer support
-matching the libretro core.
+The `star` and `pound` names apply to scripted headless input; the window
+maps the keys listed in the Keyboard table above.

@@ -505,9 +505,9 @@ impl VxpMachine {
     /// survives across runs.
     pub fn set_persist_dir(&mut self, dir: impl Into<std::path::PathBuf>) {
         let dir = dir.into();
-        println!("PERSIST: set root {:?}", dir);
+        log::debug!("PERSIST: set root {:?}", dir);
         self.vfs.load_persisted(&dir);
-        println!("PERSIST: vfs files after load = {}", self.vfs.debug_count());
+        log::debug!("PERSIST: vfs files after load = {}", self.vfs.debug_count());
     }
 
     /// Low bound of the stack region (stack grows down from the top of RAM).
@@ -553,14 +553,22 @@ impl VxpMachine {
     /// work queue for the API bridge.
     fn dispatch_api(&mut self, call: ApiCall) -> ApiDispatch {
         let name = self.api.name_of(call.slot).unwrap_or("unknown").to_owned();
-        println!(
+        log::info!(
             "API[{}] {} caller={:#x} r0={:#x} r1={:#x} r2={:#x} r3={:#x}",
-            self.frames, name, self.cpu.regs[14], call.r0, call.r1, call.r2, call.r3
+            self.frames,
+            name,
+            self.cpu.regs[14],
+            call.r0,
+            call.r1,
+            call.r2,
+            call.r3
         );
         let result = self.dispatch_api_impl(call, &name);
-        println!(
+        log::info!(
             "RET[{}] {} -> r0={:#x}",
-            self.frames, name, self.cpu.regs[0]
+            self.frames,
+            name,
+            self.cpu.regs[0]
         );
         result
     }
@@ -722,7 +730,7 @@ impl VxpMachine {
                 let path = self.read_guest_ucs2_path(call.r0, 260);
                 let mode = call.r1;
                 let exists = self.vfs.exists(&path);
-                println!(
+                log::debug!(
                     "OPEN-D: path={:?} mode={} exists={} key={:?}",
                     path,
                     mode,
@@ -757,9 +765,11 @@ impl VxpMachine {
             // vm_file_read(VMFILE h, void* data, VMUINT length,
             // VMUINT* nread) -> bytes read, also stored through nread.
             "vm_file_read" => {
-                println!(
+                log::debug!(
                     "READPROBE: h={} buf={:#x} len={}",
-                    call.r0, call.r1, call.r2
+                    call.r0,
+                    call.r1,
+                    call.r2
                 );
                 let read = self
                     .handles
@@ -805,7 +815,7 @@ impl VxpMachine {
             }
             // vm_file_getsize(VMFILE h) -> file size in bytes.
             "vm_file_getsize" => {
-                println!(
+                log::debug!(
                     "GETSIZE: handle={} -> {:?}",
                     call.r0,
                     self.handles.get(&call.r0).map(|f| &f.path)

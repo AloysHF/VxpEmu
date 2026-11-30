@@ -28,6 +28,7 @@ unifont = "1.1"           # Embedded 16-px Unicode bitmap font (CJK glyph render
 clap = { version = "4", features = ["derive"] }  # CLI argument parsing (standalone)
 env_logger = "0.11"       # Log output to stderr (standalone)
 image = { version = "0.25", default-features = false, features = ["png"] } # Screenshot encoding (standalone)
+minifb = "0.29"           # Window creation and pixel rendering (standalone)
 
 [profile.release]
 opt-level = 3

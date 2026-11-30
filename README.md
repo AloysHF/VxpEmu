@@ -59,32 +59,46 @@ VxpEmu uses the `vxpemu` command, crates and libretro core identifiers.
 - **Feature-phone screen model** — RGB565 framebuffer sized from the
   package tags with a 240×320 default
 - **Guest file system** — drive-letter style paths over in-memory storage
-- **Headless frontend** — the `vxpemu` binary inspects packages, runs
-  deterministic frame schedules, and captures PNG screenshots
-- **Libretro core skeleton** — loads content and runs the interpreter
+- **Standalone frontend** — the `vxpemu` binary opens a scaled minifb window
+  (`--scale`), maps host keys onto the phone keypad, and also offers headless
+  inspection, frame statistics, CPU traces, and PNG capture
+- **Guest file persistence** — `--persist-dir` loads save files at boot and
+  writes guest changes back immediately; the libretro core uses the frontend
+  save directory
+- **Libretro core** — loads content, dispatches RetroPad input, and presents
+  the guest framebuffer
 
 ### Planned (Roadmap)
 
-- **Broader `vm_` surface** — the remaining graphics/canvas calls, audio,
-  input dispatch, and network services
-- **VRE 1.x (`.axf`) API bridge** — the legacy generation behind the MRE
-  loader
-- **Standalone window** — the minifb desktop frontend
-- **Save states and guest file persistence**
+- **Broader `vm_` surface** — the remaining graphics/canvas calls and the
+  resource family (`vm_res_*`)
+- **Thumb instruction set** — interpreter support for Thumb-encoded code
+- **Save states** — serializable machine snapshots
 - **Audio** — MIDI and PCM playback
 - **Network services** — the platform's online features
 
 ## Usage
 
-### Package Inspection (Standalone Mode)
+### Interactive Window (Standalone Mode)
 
 ```bash
-cargo run --release -p vxpemu -- path/to/app.vxp --info
+cargo run --release -p vxpemu -- path/to/app.vxp
 ```
+
+Opens the emulated phone screen in a scaled window (`--scale`, default 2).
+Arrow keys drive the D-pad, Enter is OK, Z/X are the soft keys, and 0–9 are
+the number keys. Press Escape to quit.
 
 Use `--persist-dir DIR` to keep guest-created files on disk across runs
 (save data loads back at boot); the RetroArch core persists under the
 frontend save directory automatically.
+
+### Package Inspection and Headless Runs
+
+```bash
+cargo run --release -p vxpemu -- path/to/app.vxp --info
+cargo run --release -p vxpemu -- path/to/app.vxp --headless --frames 60
+```
 
 Headless runs and PNG captures do not open a window. The command below runs
 200 deterministic frames and saves the presented frame:

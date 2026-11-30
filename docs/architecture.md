@@ -8,7 +8,7 @@ sibling emulator repositories in this workspace family.
 ```
 crates/
   vxpemu-core/       Platform-independent emulator core
-  vxpemu/            Standalone desktop frontend (headless modes today; minifb window planned)
+  vxpemu/            Standalone desktop frontend (minifb window + headless modes)
   vxpemu-libretro/   Libretro core for RetroArch (cdylib named `vxpemu`)
 ```
 
@@ -73,11 +73,12 @@ is UCS-2. See [VXP Package Format](Vxp-Format.md) for the on-disk layouts.
 
 ## Frontends
 
-- **Standalone** (`crates/vxpemu`): the `vxpemu` binary. Headless modes
-  (`--info`, `--exec-steps` with optional `--trace`, and
-  `--screenshot-frames`/`--screenshot` with `--press` schedules) drive
-  deterministic package inspection and corpus captures; guest files persist
-  via `--persist-dir`.
+- **Standalone** (`crates/vxpemu`): the `vxpemu` binary. Without flags it opens
+  a scaled minifb window and maps host keys onto the phone keypad. Headless
+  modes (`--info`, `--headless`/`--frames`, `--exec-steps` with optional
+  `--trace`, and `--screenshot-frames`/`--screenshot` with `--press`
+  schedules) drive deterministic package inspection and corpus captures;
+  guest files persist via `--persist-dir`.
 - **Libretro** (`crates/vxpemu-libretro`): implements the libretro 1 ABI
   surface; RetroPad buttons map onto the phone keypad. The staticlib target
   also feeds the EmulatorJS/WASM build.
