@@ -153,6 +153,9 @@ pub struct VxpMachine {
     last_flush_buf: Option<u32>,
     /// Bump-allocator cursor within the heap region.
     heap_cursor: u32,
+    /// Global RGB565 drawing color set by `vm_graphic_setcolor` and used by
+    /// the `*_ex` drawing calls that take no explicit color argument.
+    global_color: u16,
 
     /// Graphics layers; layer 0 is the primary screen canvas.
     layers: Vec<Layer>,
@@ -179,6 +182,13 @@ pub struct Layer {
     pub h: u16,
     pub buffer: Vec<u16>,
     pub transparent_color: u32,
+    /// Guest RAM address of this layer's RGB565 canvas, allocated at
+    /// create_layer time so `vm_graphic_get_layer_buffer` can hand it back.
+    pub guest_buf: u32,
+    /// Whether the guest actually requested the canvas via
+    /// `vm_graphic_get_layer_buffer`; only then is it synced back on frame
+    /// composition. Titles that use `flush_layer` keep the host-side buffer.
+    pub guest_buf_used: bool,
 }
 
 /// An open guest file: path plus the shared read/write cursor.
@@ -288,6 +298,7 @@ impl VxpMachine {
             cpu,
             api: crate::api::ApiBridge::new(),
             heap_cursor,
+            global_color: 0,
             layers: Vec::new(),
             active_layer: 0,
             timers: Vec::new(),
@@ -412,6 +423,22 @@ impl VxpMachine {
         }
         for cb in timer_events {
             queue.push_back(GuestEvent::Sys(vm_msg::PAINT, cb)); // timer callback uses Sys channel
+        }
+
+        // Sync any guest-side canvas (obtained via get_layer_buffer) back
+        // into the host layer buffer before compositing. Titles that draw
+        // straight into the canvas never call flush_layer, so this is the
+        // only point where their pixels reach the screen.
+        for layer in &mut self.layers {
+            if layer.guest_buf_used && layer.guest_buf != 0 {
+                let bytes = usize::from(layer.w) * usize::from(layer.h) * 2;
+                let mut tmp = vec![0u8; bytes];
+                self.memory.read_bytes(layer.guest_buf, &mut tmp);
+                #[allow(clippy::chunks_exact_to_as_chunks)]
+                for (slot, chunk) in layer.buffer.iter_mut().zip(tmp.chunks_exact(2)) {
+                    *slot = u16::from_le_bytes([chunk[0], chunk[1]]);
+                }
+            }
         }
 
         // Compose the primary layer into the screen framebuffer so the
@@ -633,7 +660,7 @@ impl VxpMachine {
             }
             // Heap family: bump allocator over the boot heap region.
             // vm_malloc(VMINT size) / vm_calloc(VMINT size) -> ptr or 0.
-            "vm_malloc" | "vm_calloc" => {
+            "vm_global_malloc" | "vm_malloc" | "vm_calloc" => {
                 let size = call.r0.min(HEAP_SIZE);
                 let ptr = if self.heap_cursor + size <= self.stack_base() {
                     let p = self.heap_cursor;
@@ -652,7 +679,7 @@ impl VxpMachine {
                 return ApiDispatch::Continue;
             }
             // vm_free(VMVOID ptr) -> bump allocation is not reclaimed.
-            "vm_free" => {
+            "vm_free" | "vm_global_free" => {
                 self.cpu.regs[0] = 0;
                 self.cpu.set_pc(self.cpu.regs[14]);
                 return ApiDispatch::Continue;
@@ -841,6 +868,16 @@ impl VxpMachine {
                 let (x, y) = (call.r0 as i16, call.r1 as i16);
                 let (w, h) = (call.r2 as u16, call.r3 as u16);
                 let tc = self.stack_word(0).unwrap_or(u32::MAX);
+                let bytes = usize::from(w) * usize::from(h) * 2;
+                // Reserve an RGB565 canvas in guest RAM so the guest can
+                // draw straight into the layer through get_layer_buffer.
+                let guest_buf = if self.heap_cursor + bytes as u32 <= self.stack_base() {
+                    let p = self.heap_cursor;
+                    self.heap_cursor += (bytes as u32 + 3) & !3;
+                    p
+                } else {
+                    0
+                };
                 let handle = match self.layers.len() {
                     0 => {
                         self.layers.push(Layer {
@@ -850,6 +887,8 @@ impl VxpMachine {
                             h,
                             buffer: vec![0; usize::from(w) * usize::from(h)],
                             transparent_color: tc,
+                            guest_buf,
+                            guest_buf_used: false,
                         });
                         self.active_layer = 0;
                         0
@@ -862,12 +901,28 @@ impl VxpMachine {
                             h,
                             buffer: vec![0; usize::from(w) * usize::from(h)],
                             transparent_color: tc,
+                            guest_buf,
+                            guest_buf_used: false,
                         });
                         self.layers.len() as u32 - 1
                     }
                     _ => u32::MAX,
                 };
                 self.cpu.regs[0] = handle;
+                self.cpu.set_pc(self.cpu.regs[14]);
+                return ApiDispatch::Continue;
+            }
+            // vm_graphic_get_layer_buffer(VMINT handle) -> guest RGB565
+            // canvas pointer, or 0 for an invalid handle.
+            "vm_graphic_get_layer_buffer" => {
+                let handle = call.r0 as usize;
+                let ptr = if let Some(layer) = self.layers.get_mut(handle) {
+                    layer.guest_buf_used = true;
+                    layer.guest_buf
+                } else {
+                    0
+                };
+                self.cpu.regs[0] = ptr;
                 self.cpu.set_pc(self.cpu.regs[14]);
                 return ApiDispatch::Continue;
             }
@@ -1021,6 +1076,156 @@ impl VxpMachine {
                 self.cpu.set_pc(self.cpu.regs[14]);
                 return ApiDispatch::Continue;
             }
+            // Power-saving and keyboard-mode setters. These firmware knobs
+            // have no observable effect on the emulated feature phone, so
+            // accepting the requested mode is the faithful behavior (the
+            // reference firmware returns success as well).
+            "vm_switch_power_saving_mode" => {
+                log::debug!("vm_switch_power_saving_mode({})", call.r0);
+                self.cpu.regs[0] = 0;
+                self.cpu.set_pc(self.cpu.regs[14]);
+                return ApiDispatch::Continue;
+            }
+            "vm_kbd_set_mode" => {
+                log::debug!("vm_kbd_set_mode({})", call.r0);
+                self.cpu.regs[0] = 1;
+                self.cpu.set_pc(self.cpu.regs[14]);
+                return ApiDispatch::Continue;
+            }
+            // Color depth query: the platform framebuffer is RGB565, so a
+            // pixel occupies two bytes (the value the reference firmware
+            // reports here).
+            "vm_graphic_get_bits_per_pixel" => {
+                self.cpu.regs[0] = 2;
+                self.cpu.set_pc(self.cpu.regs[14]);
+                return ApiDispatch::Continue;
+            }
+            // Set the global drawing color from the guest's vm_graphic_color
+            // struct; the first word carries the RGB565 value.
+            "vm_graphic_setcolor" => {
+                let raw = self.memory.read32(call.r0).unwrap_or(0);
+                self.global_color = raw as u16;
+                log::debug!(
+                    "vm_graphic_setcolor({:#x}) -> {:#06x}",
+                    call.r0,
+                    self.global_color
+                );
+                self.cpu.regs[0] = 0; // VM_GDI_SUCCEED
+                self.cpu.set_pc(self.cpu.regs[14]);
+                return ApiDispatch::Continue;
+            }
+            // Fill a rectangle in a layer using the global color set by
+            // vm_graphic_setcolor (the *_ex variant has no color argument).
+            "vm_graphic_fill_rect_ex" => {
+                let handle = call.r0 as usize;
+                let x = call.r1 as usize;
+                let y = call.r2 as usize;
+                let w = self.stack_word(0).unwrap_or(0) as usize;
+                let h = self.stack_word(1).unwrap_or(0) as usize;
+                if let Some(layer) = self.layers.get_mut(handle) {
+                    let color = self.global_color;
+                    for yy in y..y.saturating_add(h).min(usize::from(layer.h)) {
+                        for xx in x..x.saturating_add(w).min(usize::from(layer.w)) {
+                            layer.buffer[yy * usize::from(layer.w) + xx] = color;
+                        }
+                    }
+                }
+                self.cpu.regs[0] = 0; // VM_GDI_SUCCEED
+                self.cpu.set_pc(self.cpu.regs[14]);
+                return ApiDispatch::Continue;
+            }
+            // Layer geometry query: returns (x, y) packed per the firmware
+            // convention (x in the low half, y in the high half).
+            "vm_graphic_get_layer_position" => {
+                let handle = call.r0 as usize;
+                let pos = self
+                    .layers
+                    .get(handle)
+                    .map(|l| {
+                        (u32::from(u16::try_from(l.x).unwrap_or(0)) & 0xFFFF)
+                            | ((u32::from(u16::try_from(l.y).unwrap_or(0)) & 0xFFFF) << 16)
+                    })
+                    .unwrap_or(0);
+                self.cpu.regs[0] = pos;
+                self.cpu.set_pc(self.cpu.regs[14]);
+                return ApiDispatch::Continue;
+            }
+            // ASCII (NUL-terminated) to UCS-2 LE, including terminator.
+            "vm_ascii_to_ucs2" => {
+                let dst = call.r0;
+                let cap = call.r1.min(1024) as usize;
+                let src = self.read_guest_bytes(call.r2, cap);
+                let mut le = Vec::with_capacity((src.len() + 1) * 2);
+                for b in &src {
+                    le.extend_from_slice(&u16::from(*b).to_le_bytes());
+                }
+                le.extend_from_slice(&[0, 0]);
+                if self.memory.write_bytes(dst, &le).is_err() {
+                    return ApiDispatch::Halt(HaltReason::Fault {
+                        addr: dst,
+                        kind: "ascii_to_ucs2 output buffer outside RAM".to_owned(),
+                    });
+                }
+                self.cpu.regs[0] = 0; // VM_CHSET_CONVERT_SUCCESS
+                self.cpu.set_pc(self.cpu.regs[14]);
+                return ApiDispatch::Continue;
+            }
+            // vm_graphic_fill_rect(buf, x, y, w, h, line_color, back_color):
+            // fill an RGB565 guest canvas. A null buffer targets the active
+            // layer; the two colors are combined on the diagonal by the
+            // firmware, but a solid fill is sufficient for the common case.
+            "vm_graphic_fill_rect" => {
+                let buf = call.r0;
+                let x = call.r1 as usize;
+                let y = call.r2 as usize;
+                let w = call.r3 as usize;
+                let h = self.stack_word(0).unwrap_or(0) as usize;
+                let color = self.stack_word(1).unwrap_or(0) as u16;
+                if buf != 0 {
+                    let (lw, lh) = self
+                        .layers
+                        .get(self.active_layer)
+                        .map(|l| (usize::from(l.w), usize::from(l.h)))
+                        .unwrap_or((240, 320));
+                    for yy in y..y.saturating_add(h).min(lh) {
+                        for xx in x..x.saturating_add(w).min(lw) {
+                            let _ = self
+                                .memory
+                                .write16(buf + ((yy * lw + xx) as u32) * 2, color);
+                        }
+                    }
+                } else if let Some(layer) = self.layers.get_mut(self.active_layer) {
+                    for yy in y..y.saturating_add(h).min(usize::from(layer.h)) {
+                        for xx in x..x.saturating_add(w).min(usize::from(layer.w)) {
+                            layer.buffer[yy * usize::from(layer.w) + xx] = color;
+                        }
+                    }
+                }
+                self.cpu.regs[0] = 0; // VM_GDI_SUCCEED
+                self.cpu.set_pc(self.cpu.regs[14]);
+                return ApiDispatch::Continue;
+            }
+            // Font size/style setters accept the request; text rendering
+            // uses the embedded fixed-size glyph set.
+            "vm_font_set_font_size" | "vm_font_set_font_style" => {
+                log::debug!("{name}({})", call.r0);
+                self.cpu.regs[0] = 0; // VM_GDI_SUCCEED
+                self.cpu.set_pc(self.cpu.regs[14]);
+                return ApiDispatch::Continue;
+            }
+            // Delete a guest timer by id.
+            "vm_delete_timer_ex" => {
+                let id = call.r0;
+                let removed = if id > 0 && id as usize <= self.timers.len() {
+                    self.timers.remove(id as usize - 1);
+                    true
+                } else {
+                    false
+                };
+                self.cpu.regs[0] = u32::from(removed);
+                self.cpu.set_pc(self.cpu.regs[14]);
+                return ApiDispatch::Continue;
+            }
             // Monotonic platform time in milliseconds, paced by the frame
             // clock (30 fps -> 33 ms per frame).
             "vm_get_time" => {
@@ -1099,5 +1304,98 @@ impl VxpMachine {
             self.run_frame();
         }
         self.keypad.release(key);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cpu::ApiCall;
+
+    /// Minimal ELF32 LE ARM image with one PT_LOAD segment.
+    fn test_machine() -> VxpMachine {
+        let data = [0u8; 4];
+        let mut image = vec![0u8; 52 + 32 + data.len()];
+        image[0..4].copy_from_slice(&[0x7F, b'E', b'L', b'F']);
+        image[4] = 1;
+        image[5] = 1;
+        image[6] = 1;
+        image[16..18].copy_from_slice(&2u16.to_le_bytes());
+        image[18..20].copy_from_slice(&40u16.to_le_bytes());
+        image[28..32].copy_from_slice(&52u32.to_le_bytes());
+        image[42..44].copy_from_slice(&32u16.to_le_bytes());
+        image[44..46].copy_from_slice(&1u16.to_le_bytes());
+        let ph = 52;
+        image[ph..ph + 4].copy_from_slice(&1u32.to_le_bytes());
+        image[ph + 4..ph + 8].copy_from_slice(&84u32.to_le_bytes());
+        image[ph + 12..ph + 16].copy_from_slice(&0u32.to_le_bytes());
+        image[ph + 16..ph + 20].copy_from_slice(&4u32.to_le_bytes());
+        image[ph + 20..ph + 24].copy_from_slice(&4u32.to_le_bytes());
+        image[ph + 24..ph + 28].copy_from_slice(&6u32.to_le_bytes());
+        image[84..88].copy_from_slice(&data);
+        let package = crate::format::PackageInfo::new(crate::format::PackageKind::Elf, image);
+        VxpMachine::new(package).unwrap()
+    }
+
+    /// Resolve a symbol and dispatch a call with the given AAPCS registers.
+    fn call(machine: &mut VxpMachine, name: &str, r0: u32, r1: u32, r2: u32, r3: u32) {
+        let slot = machine.api.resolve(name).unwrap();
+        let call = ApiCall {
+            slot: (slot - API_BASE) / 4,
+            r0,
+            r1,
+            r2,
+            r3,
+        };
+        assert!(
+            matches!(machine.dispatch_api(call), ApiDispatch::Continue),
+            "{name} did not continue"
+        );
+    }
+
+    #[test]
+    fn system_setters_are_accepted() {
+        let mut machine = test_machine();
+        call(&mut machine, "vm_switch_power_saving_mode", 1, 0, 0, 0);
+        assert_eq!(machine.cpu.regs[0], 0);
+        call(&mut machine, "vm_kbd_set_mode", 4, 0, 0, 0);
+        assert_eq!(machine.cpu.regs[0], 1);
+        call(&mut machine, "vm_graphic_get_bits_per_pixel", 0, 0, 0, 0);
+        assert_eq!(machine.cpu.regs[0], 2);
+        call(&mut machine, "vm_font_set_font_size", 1, 0, 0, 0);
+        assert_eq!(machine.cpu.regs[0], 0);
+    }
+
+    #[test]
+    fn layer_canvas_is_allocated_in_guest_ram() {
+        let mut machine = test_machine();
+        // create_layer(x, y, w, h, trans_color on stack)
+        call(&mut machine, "vm_graphic_create_layer", 0, 0, 240, 320);
+        assert_eq!(machine.cpu.regs[0], 0);
+        call(&mut machine, "vm_graphic_get_layer_buffer", 0, 0, 0, 0);
+        let ptr = machine.cpu.regs[0];
+        assert_ne!(ptr, 0, "layer canvas must live in guest RAM");
+        assert_eq!(machine.layers[0].guest_buf, ptr);
+        assert!(machine.layers[0].guest_buf_used);
+
+        // setcolor reads the RGB565 word from the guest color struct.
+        let color_addr = machine.heap_cursor + 4;
+        machine.memory.write32(color_addr, 0x0000_F800).unwrap();
+        call(&mut machine, "vm_graphic_setcolor", color_addr, 0, 0, 0);
+        assert_eq!(machine.global_color, 0xF800);
+    }
+
+    #[test]
+    fn ascii_to_ucs2_writes_terminated_units() {
+        let mut machine = test_machine();
+        let src = machine.heap_cursor + 4;
+        let dst = src + 64;
+        machine.memory.write_bytes(src, b"AB").unwrap();
+        machine.memory.write8(src + 2, 0).unwrap();
+        call(&mut machine, "vm_ascii_to_ucs2", dst, 16, src, 0);
+        assert_eq!(machine.cpu.regs[0], 0);
+        assert_eq!(machine.memory.read16(dst).unwrap(), b'A' as u16);
+        assert_eq!(machine.memory.read16(dst + 2).unwrap(), b'B' as u16);
+        assert_eq!(machine.memory.read16(dst + 4).unwrap(), 0);
     }
 }

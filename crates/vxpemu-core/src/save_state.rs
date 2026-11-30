@@ -10,7 +10,9 @@ use crate::emulator::VxpMachine;
 use crate::error::VxpError;
 
 const MAGIC: &[u8; 8] = b"VXPEMST\0";
-const VERSION: u32 = 1;
+// Bumped when the serde layout of VxpMachine changes (v2 added the layer
+// guest-canvas address/use flag and the global drawing color).
+const VERSION: u32 = 2;
 const HEADER_SIZE: usize = 24;
 /// Fixed capacity required by the libretro serialization API. Guest RAM
 /// dominates the payload; LZ4 keeps typical snapshots far below the cap.

@@ -10,6 +10,6 @@ window.VXP_COMPAT = [
     "image": "",
     "status": "Boots",
     "captureNotes": "`--screenshot-frames 12`: cyan fill background plus CJK text drawn through `vm_graphic_drawtext` (a diagnostic screen whose format template comes from the unimplemented resource API)",
-    "note": "Reaches the PAINT event loop and renders real guest output; needs `vm_res_get`/`vm_res_getsizes` to advance past the diagnostic"
+    "note": "Reaches the PAINT event loop and renders real guest output; needs `vm_res_get_string` to advance past the diagnostic"
   }
 ];
