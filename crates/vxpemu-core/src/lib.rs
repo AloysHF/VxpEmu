@@ -34,6 +34,7 @@ pub mod format;
 pub mod input;
 pub mod loader;
 pub mod memory;
+pub mod resources;
 pub mod save_state;
 pub mod tags;
 pub mod vfs;

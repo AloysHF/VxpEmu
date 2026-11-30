@@ -29,11 +29,41 @@ PT_LOAD = 1
 SHT_PROGBITS = 1
 SHF_EXECINSTR = 0x4
 
+#: Address the machine maps the guest image at; `--trace` prints RAM-absolute
+#: program counters, so this is also the bias to strip from them.
+RAM_BASE = 0x0010_0000
+
 
 def find_elf(data: bytes) -> int:
     """Offset of the ELF header inside the package payload."""
     offset = data.find(b"\x7fELF")
     return offset
+
+
+def reconstruct_compressed(data: bytes) -> bytes | None:
+    """Rebuild the flat image of a Gameloft-toolchain compressed package.
+
+    Those packages keep the code in two zlib streams described by a 36-byte
+    `compress_ads_elf_info` record just before the tag block; the result is a
+    flat binary the machine maps at [`RAM_BASE`], with no ELF header at all.
+    """
+    import zlib
+
+    try:
+        tags_offset = struct.unpack_from("<I", data, len(data) - 12)[0]
+        if tags_offset < 40 or tags_offset > len(data):
+            return None
+        if struct.unpack_from("<I", data, tags_offset - 4)[0] != 36:
+            return None
+        words = struct.unpack_from("<9I", data, tags_offset - 40)
+        ro_off, ro_size, org_ro, rw_off, rw_size, org_rw, zi_size = words[:7]
+        ro = zlib.decompressobj().decompress(data[ro_off:ro_off + ro_size])
+        rw = zlib.decompressobj().decompress(data[rw_off:rw_off + rw_size])
+    except (struct.error, zlib.error):
+        return None
+    if len(ro) != org_ro or len(rw) != org_rw:
+        return None
+    return ro + rw + b"\x00" * zi_size
 
 
 def map_segments(data: bytes, elf: int) -> list[tuple[int, int, int]]:
@@ -78,7 +108,33 @@ def to_file_offset(addr: int, elf: int, segments, sections) -> int | None:
     return None
 
 
+def disassemble(image: bytes, offset: int, addr: int, args, flat: bool = False) -> int:
+    """Print `args.count` instructions starting at `offset` in `image`."""
+    if args.thumb:
+        thumb = True
+    elif args.arm:
+        thumb = False
+    elif flat:
+        # A flat image has no entry word to consult; every compressed package
+        # in the corpus starts in ARM state.
+        thumb = False
+    else:
+        thumb = (entry_state & 1) == 1
+    mode = capstone.CS_MODE_THUMB if thumb else capstone.CS_MODE_ARM
+    engine = capstone.Cs(capstone.CS_ARCH_ARM, mode)
+    engine.detail = False
+    print(f"# {args.package.name} addr={addr:#x} mode={'thumb' if thumb else 'arm'}")
+    code = image[offset : offset + args.count * 4]
+    for insn in engine.disasm(code, addr):
+        print(f"{insn.address:08x}  {insn.bytes.hex():8s}  {insn.mnemonic:8s} {insn.op_str}")
+    return 0
+
+
+entry_state = 0
+
+
 def main() -> int:
+    global entry_state
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("package", type=Path)
     parser.add_argument("addr", type=str, help="guest virtual address (0x...)")
@@ -90,6 +146,14 @@ def main() -> int:
     data = args.package.read_bytes()
     elf = find_elf(data)
     if elf < 0:
+        # Compressed packages carry a flat image with no header; the machine
+        # maps it verbatim at RAM_BASE.
+        image = reconstruct_compressed(data)
+        if image is not None:
+            offset = int(args.addr, 0) - RAM_BASE
+            if not 0 <= offset < len(image):
+                sys.exit(f"{args.addr} is outside the reconstructed image")
+            return disassemble(image, offset, offset + RAM_BASE, args, flat=True)
         sys.exit("no ELF payload in this package")
     segments = map_segments(data, elf)
     sections = exec_sections(data, elf)
@@ -99,24 +163,14 @@ def main() -> int:
     if offset is None:
         # The machine maps the image at RAM_BASE, so `--trace` addresses are
         # RAM-absolute. Retry with the base stripped before giving up.
-        ram_base = 0x0010_0000
-        if addr >= ram_base:
-            addr -= ram_base
+        if addr >= RAM_BASE:
+            addr -= RAM_BASE
             offset = to_file_offset(addr, elf, segments, sections)
     if offset is None:
         sys.exit(f"{addr:#x} is not inside a mapped segment")
 
-    entry = struct.unpack_from("<I", data, elf + 24)[0]
-    thumb = args.thumb or (not args.arm and (entry & 1) == 1)
-    mode = capstone.CS_MODE_THUMB if thumb else capstone.CS_MODE_ARM
-    engine = capstone.Cs(capstone.CS_ARCH_ARM, mode)
-    engine.detail = False
-
-    print(f"# {args.package.name} addr={addr:#x} mode={'thumb' if thumb else 'arm'}")
-    code = data[offset : offset + args.count * 4]
-    for insn in engine.disasm(code, addr):
-        print(f"{insn.address:08x}  {insn.bytes.hex():8s}  {insn.mnemonic:8s} {insn.op_str}")
-    return 0
+    entry_state = struct.unpack_from("<I", data, elf + 24)[0]
+    return disassemble(data, offset, addr, args)
 
 
 if __name__ == "__main__":

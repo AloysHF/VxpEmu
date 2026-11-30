@@ -53,6 +53,30 @@ pub struct PackageInfo {
     /// ELF header), `None` for ELF-based layouts where the loader parses
     /// the entry from the image.
     pub entry_offset: Option<u32>,
+    /// Packaged resource directory (`.vm_res`).
+    pub resources: crate::resources::Resources,
+    /// Bytes the resource offsets index into.
+    ///
+    /// The offsets are file offsets, so a compressed package needs the raw
+    /// on-disk bytes: its `payload` is the reconstructed code image, which
+    /// does not contain the resource section. For every other layout the
+    /// payload *is* the file, so this stays empty and [`Self::resource_bytes`]
+    /// falls back to it, avoiding a second copy of the package.
+    pub resource_image: Vec<u8>,
+    /// Section sizes of a compressed (flat, header-less) image.
+    pub flat: Option<FlatLayout>,
+}
+
+/// Section sizes of the compressed Gameloft layout, which has no ELF header to
+/// describe them.
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
+pub struct FlatLayout {
+    /// Read-only (code and read-only data) size, mapped at image offset 0.
+    pub ro_size: u32,
+    /// Initialised writable data size, stored right after the read-only part.
+    pub rw_size: u32,
+    /// Zero-initialised writable data size, stored after the initialised part.
+    pub bss_size: u32,
 }
 
 impl PackageInfo {
@@ -66,6 +90,18 @@ impl PackageInfo {
             height: None,
             tags: None,
             entry_offset: None,
+            resources: crate::resources::Resources::new(),
+            resource_image: Vec::new(),
+            flat: None,
+        }
+    }
+
+    /// The buffer the resource directory's offsets point into.
+    pub fn resource_bytes(&self) -> &[u8] {
+        if self.resource_image.is_empty() {
+            &self.payload
+        } else {
+            &self.resource_image
         }
     }
 }
@@ -124,7 +160,10 @@ pub fn package_payload(data: &[u8], kind: PackageKind) -> Result<Vec<u8>, VxpErr
 pub struct CompressedImage {
     pub payload: Vec<u8>,
     pub org_ro_size: u32,
+    pub org_rw_size: u32,
     pub zi_size: u32,
+    /// On-disk resource section described by the same descriptor.
+    pub resources: Option<(u32, u32)>,
 }
 
 /// Parse the compressed (Gameloft-toolchain) layout.
@@ -166,6 +205,15 @@ fn parse_compressed_image(data: &[u8], tags_offset: u32) -> Result<CompressedIma
     };
     let (ro_offset, ro_size, org_ro_size, rw_offset, rw_size, org_rw_size, zi_size) =
         (f(0), f(1), f(2), f(3), f(4), f(5), f(6));
+    // Words 7 and 8 are the resource section's file offset and length. The
+    // section is stored uncompressed, so it stays readable in the raw file
+    // while the code has to be inflated.
+    let resource_section = match (f(7), f(8)) {
+        (offset, size) if size != 0 && offset as usize + size as usize <= data.len() => {
+            Some((offset, size))
+        }
+        _ => None,
+    };
 
     let inflate =
         |offset: u32, size: u32, expected: u32, what: &'static str| -> Result<Vec<u8>, VxpError> {
@@ -200,7 +248,9 @@ fn parse_compressed_image(data: &[u8], tags_offset: u32) -> Result<CompressedIma
     Ok(CompressedImage {
         payload,
         org_ro_size,
+        org_rw_size,
         zi_size,
+        resources: resource_section,
     })
 }
 
@@ -218,22 +268,52 @@ pub fn read_package_info(data: &[u8], extension: Option<&str>) -> Result<Package
     // defaults the machine derives from the ELF itself.
     let tags = crate::tags::TagBlock::parse(data)?;
 
-    let (payload, entry_offset) = if kind == PackageKind::CompressedVxp {
-        let tags_offset = tags
-            .as_ref()
-            .map(|t| t.offset)
-            .ok_or(VxpError::NotImplemented(
-                "compressed package without a tag block",
-            ));
-        if let Err(e) = tags_offset {
-            log::warn!("compressed: tags none; tail={:?}", &data[data.len() - 12..]);
-            return Err(e);
-        }
-        let tags_offset = tags_offset.unwrap();
-        let image = parse_compressed_image(data, tags_offset)?;
-        (image.payload, Some(0))
+    let (payload, entry_offset, compressed_resource_section, flat) =
+        if kind == PackageKind::CompressedVxp {
+            let tags_offset = tags
+                .as_ref()
+                .map(|t| t.offset)
+                .ok_or(VxpError::NotImplemented(
+                    "compressed package without a tag block",
+                ));
+            if let Err(e) = tags_offset {
+                log::warn!("compressed: tags none; tail={:?}", &data[data.len() - 12..]);
+                return Err(e);
+            }
+            let tags_offset = tags_offset.unwrap();
+            let image = parse_compressed_image(data, tags_offset)?;
+            let flat = FlatLayout {
+                ro_size: image.org_ro_size,
+                rw_size: image.org_rw_size,
+                bss_size: image.zi_size,
+            };
+            // Resources stay in the on-disk file, so their directory is
+            // parsed against `data` rather than the reconstructed code image.
+            (image.payload, Some(0), image.resources, Some(flat))
+        } else {
+            (data.to_vec(), None, None, None)
+        };
+
+    // The resource directory is addressed three ways depending on the layout:
+    // the compressed descriptor names it outright, an ELF image has a
+    // `.vm_res` section for it, and anything else has to be searched for.
+    let (resources, resource_image) = if kind == PackageKind::CompressedVxp {
+        let resources = match compressed_resource_section {
+            Some((offset, size)) => crate::resources::Resources::parse(data, offset, size),
+            None => crate::resources::Resources::locate(data).unwrap_or_default(),
+        };
+        (resources, data.to_vec())
     } else {
-        (data.to_vec(), None)
+        let section = crate::resources::section_range(data, ".vm_res")
+            .map(|(offset, size)| crate::resources::Resources::parse(data, offset, size))
+            .filter(|resources| !resources.is_empty());
+        let resources = match section {
+            Some(resources) => resources,
+            None => crate::resources::Resources::locate(data).unwrap_or_default(),
+        };
+        // The payload is a copy of the file here, so the offsets can index it
+        // directly.
+        (resources, Vec::new())
     };
 
     let app_name = tags.as_ref().and_then(|t| t.app_name());
@@ -247,6 +327,9 @@ pub fn read_package_info(data: &[u8], extension: Option<&str>) -> Result<Package
         height: None,
         tags: tags.map(Box::new),
         entry_offset,
+        resources,
+        resource_image,
+        flat,
     })
 }
 

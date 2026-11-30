@@ -375,6 +375,93 @@ fn find_resolver_slot(image: &[u8], sections: &[Section]) -> Option<u32> {
         if let Some(slot) = scan_thumb_stub(data, section.addr) {
             return Some(slot);
         }
+        // Last resort: the shape the older scans do not recognise. It is
+        // tried after them because a literal scan can match read-only data
+        // that happens to look like a stub.
+        if let Some(slot) = scan_resolver_literal(data) {
+            return Some(slot);
+        }
+    }
+    None
+}
+
+/// The resolver slot of a header-less (compressed) image.
+///
+/// Flat images have no section table, so the scan runs over the whole payload;
+/// the code and the read-only data both live there and only the import stubs
+/// match the shape being looked for.
+pub fn find_flat_resolver_slot(image: &[u8]) -> Option<u32> {
+    scan_resolver_literal(image).or_else(|| scan_arm_stub(image))
+}
+
+/// ARM lazy-resolver shape used by the toolchain's later output:
+///
+/// ```text
+/// ldr  r1, [pc, #n]      ; resolver slot offset
+/// add  r0, pc, #k        ; symbol name
+/// add  r1, r1, sb        ; r1 = &slot
+/// ldr  r1, [r1]          ; r1 = vm_get_sym_entry
+/// blx  r1
+/// ```
+///
+/// Unlike the older stub this one has no `ldr r0,[r4,#0xc]` fast path, so the
+/// slot offset only exists as a literal — which makes it far easier to read:
+/// the literal is the value itself.
+fn scan_resolver_literal(data: &[u8]) -> Option<u32> {
+    let mut offset = 12usize;
+    while offset + 12 <= data.len() {
+        // add rX, rX, sb
+        let add = word_at(data, offset)?;
+        let reg = (add >> 12) & 0xF;
+        let is_add_sb =
+            add & 0x0FEF_0000 == 0x0080_0000 && add & 0xFF == 0x09 && (add >> 16) & 0xF == reg;
+        if !is_add_sb {
+            offset += 4;
+            continue;
+        }
+        // ldr rX, [rX] ; blx rX
+        let load = word_at(data, offset + 4)?;
+        let call = word_at(data, offset + 8)?;
+        if load & 0xFFFF_0000 != 0xE590_0000
+            || (load >> 16) & 0xF != reg
+            || (load >> 12) & 0xF != reg
+            || call & 0x0FFF_FFF0 != 0x012F_FF30
+            || (call & 0xF) != reg
+        {
+            offset += 4;
+            continue;
+        }
+        // `add r0, pc, #k` supplies the name a couple of instructions above.
+        let name_loaded = (2..=3).any(|back| {
+            offset
+                .checked_sub(back * 4)
+                .and_then(|at| word_at(data, at))
+                .is_some_and(|insn| insn & 0xFFFF_F000 == 0xE28F_0000)
+        });
+        if !name_loaded {
+            offset += 4;
+            continue;
+        }
+        // The matching `ldr rX, [pc, #n]` a few words earlier holds the slot.
+        for back in (8..32).step_by(4) {
+            if offset < back {
+                break;
+            }
+            let at = offset - back;
+            let insn = word_at(data, at)?;
+            if insn & 0xFFFF_F000 != 0xE59F_0000 || (insn >> 12) & 0xF != reg {
+                continue;
+            }
+            let literal = at + 8 + (insn & 0xFFF) as usize;
+            let slot = word_at(data, literal)?;
+            // A slot offset addresses the writable block, so it is small;
+            // anything else means the literal was code, not an offset.
+            if slot < 0x1000 {
+                return Some(slot);
+            }
+            break;
+        }
+        offset += 4;
     }
     None
 }

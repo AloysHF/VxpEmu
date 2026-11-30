@@ -217,6 +217,19 @@ fn main() -> Result<()> {
         } else {
             println!("tag block: none");
         }
+        let (res_base, res_size) = info.resources.region();
+        println!(
+            "resources: {} entries at {:#x} (+{} bytes)",
+            info.resources.len(),
+            res_base,
+            res_size
+        );
+        for entry in info.resources.entries() {
+            println!(
+                "  {:<32} {:#010x} {:>8}",
+                entry.name, entry.offset, entry.size
+            );
+        }
         return Ok(());
     }
 
