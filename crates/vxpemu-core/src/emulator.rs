@@ -804,10 +804,22 @@ impl VxpMachine {
         };
         let heap_cursor = heap_base;
 
+        // VRE 1.x titles treat the package as a file: they open the
+        // application name and read the embedded resource directory through
+        // it. Publishing the package image under that name is what makes
+        // `vm_file_open`, `vm_file_read` and the resource offset queries see
+        // the same bytes the firmware hands out.
+        let mut vfs = Vfs::new();
+        if let Some(name) = package.app_name.clone() {
+            if !name.is_empty() {
+                vfs.write(&name, package.resource_bytes().to_vec());
+            }
+        }
+
         Ok(Self {
             screen: Screen::new(240, 320),
             keypad: Keypad::default(),
-            vfs: Vfs::new(),
+            vfs,
             package,
             memory,
             cpu,
@@ -1575,9 +1587,22 @@ impl VxpMachine {
         if file.is_empty() {
             return None;
         }
-        let bytes = self.vfs.read(file).ok()?;
-        let resources = crate::resources::Resources::locate(bytes)?;
+        let bytes = self.container_bytes(file)?;
+        let resources = crate::resources::Resources::locate(&bytes)?;
         resources.get(name).cloned()
+    }
+
+    /// Bytes of the resource container `file`.
+    ///
+    /// A container is either a file the guest created or, for the titles that
+    /// keep their assets in a nested `.res` inside the package (`xfgd.res`,
+    /// `shell.res`, ...), one of the package's own resources. The guest names
+    /// it as a file either way, so both are tried.
+    fn container_bytes(&self, file: &str) -> Option<Vec<u8>> {
+        if let Ok(bytes) = self.vfs.read(file) {
+            return Some(bytes.to_vec());
+        }
+        self.resource_lookup(file)
     }
 
     /// Bytes of the packaged asset `name`, copied out so the caller can hand
@@ -1597,9 +1622,9 @@ impl VxpMachine {
         if file.is_empty() {
             return None;
         }
-        let bytes = self.vfs.read(file).ok()?;
-        let resources = crate::resources::Resources::locate(bytes)?;
-        resources.data(bytes, name).map(<[u8]>::to_vec)
+        let bytes = self.container_bytes(file)?;
+        let resources = crate::resources::Resources::locate(&bytes)?;
+        resources.data(&bytes, name).map(<[u8]>::to_vec)
     }
 
     /// The image whose canvas starts at `canvas`, or whose 1-based index is
@@ -1954,6 +1979,36 @@ impl VxpMachine {
         String::from_utf16_lossy(&units)
     }
 
+    /// Read a guest file path, accepting either encoding.
+    ///
+    /// `vm_file_*` declares a `VMWSTR` (UCS-2) path and every SDK-era title
+    /// passes one, but VRE 1.x titles hand over the narrow string their own C
+    /// runtime produced. The two are told apart by content: a UCS-2 path made
+    /// of Latin characters carries a zero high byte after every unit, so its
+    /// narrow reading stops after one character, while a narrow path stays
+    /// printable throughout. When both readings are plausible the file system
+    /// decides, and a name that exists nowhere is taken as narrow.
+    fn read_guest_path(&self, ptr: u32, max_units: usize) -> String {
+        let wide = self.read_guest_ucs2_path(ptr, max_units);
+        let narrow = self.read_guest_cstr(ptr, max_units * 2);
+        if narrow.is_empty() || wide == narrow {
+            return wide;
+        }
+        if !narrow.bytes().all(|byte| (0x20..0x7F).contains(&byte)) {
+            return wide;
+        }
+        if narrow.len() <= 1 && wide.chars().count() > 1 {
+            return wide;
+        }
+        if self.vfs.exists(&narrow) {
+            return narrow;
+        }
+        if self.vfs.exists(&wide) {
+            return wide;
+        }
+        narrow
+    }
+
     /// Write a UCS-2 LE string (with terminator) and return the byte count.
     fn write_guest_ucs2(&mut self, ptr: u32, text: &str, max_units: usize) -> usize {
         let mut le = Vec::new();
@@ -2267,7 +2322,7 @@ impl VxpMachine {
             // A missing read-mode file reports failure so the game takes
             // its create path; write/create modes always succeed.
             "vm_file_open" => {
-                let path = self.read_guest_ucs2_path(call.r0, 260);
+                let path = self.read_guest_path(call.r0, 260);
                 let mode = call.r1;
                 let exists = self.vfs.exists(&path);
                 log::debug!(
@@ -2615,7 +2670,7 @@ impl VxpMachine {
             // Guest paths are UCS-2; mkdir on the in-memory VFS is a
             // success-shaped no-op (directories materialize on first write).
             "vm_file_mkdir" => {
-                let path = self.read_guest_ucs2_path(call.r0, 260);
+                let path = self.read_guest_path(call.r0, 260);
                 warn!("vm_file_mkdir({:?}) -> ok (in-memory VFS)", path);
                 self.cpu.regs[0] = 1;
                 self.cpu.set_pc(self.cpu.regs[14]);
@@ -3168,7 +3223,7 @@ impl VxpMachine {
             // behaves like vm_load_resource but may name another package on
             // the file system.
             "vm_load_resource_from_file" => {
-                let file = self.read_guest_ucs2_path(call.r0, 260);
+                let file = self.read_guest_path(call.r0, 260);
                 let name = self.read_guest_cstr(call.r1, 260);
                 let data = self.resource_lookup_named_file(&file, &name);
                 let (ptr, size) = match data {
@@ -3191,7 +3246,7 @@ impl VxpMachine {
             // vm_resource_get_data, so it has to address the package image
             // and not the guest heap.
             "vm_get_resource_offset_from_file" => {
-                let file = self.read_guest_ucs2_path(call.r0, 260);
+                let file = self.read_guest_path(call.r0, 260);
                 let name = self.read_guest_cstr(call.r1, 260);
                 let offset = self
                     .resource_lookup_entry(&file, &name)
@@ -3859,7 +3914,7 @@ impl VxpMachine {
             // further entry and -1 at the end. vm_fileinfo_t is
             // { VMWCHAR filename[260]; VMUINT size; }.
             "vm_find_first" | "vm_find_first_ext" => {
-                let pattern = self.read_guest_ucs2_path(call.r0, 260);
+                let pattern = self.read_guest_path(call.r0, 260);
                 let matches = self.vfs.find(&pattern);
                 if matches.is_empty() {
                     self.cpu.regs[0] = u32::MAX;
@@ -3914,7 +3969,7 @@ impl VxpMachine {
             // A missing path reports -1 the same way `vm_file_open` does, so
             // the guest's `attr < 0` existence test stays consistent.
             "vm_file_get_attributes" => {
-                let path = self.read_guest_ucs2_path(call.r0, 260);
+                let path = self.read_guest_path(call.r0, 260);
                 self.cpu.regs[0] = if self.vfs.exists(&path) {
                     0x20
                 } else {
@@ -4034,7 +4089,7 @@ impl VxpMachine {
                 return ApiDispatch::Continue;
             }
             "vm_file_delete" => {
-                let path = self.read_guest_ucs2_path(call.r0, 260);
+                let path = self.read_guest_path(call.r0, 260);
                 let existed = self.vfs.exists(&path);
                 self.vfs.remove(&path);
                 self.cpu.regs[0] = if existed { 0 } else { u32::MAX };
@@ -4043,8 +4098,8 @@ impl VxpMachine {
             }
             // vm_file_rename(old, new) -> 0 on success.
             "vm_file_rename" => {
-                let from = self.read_guest_ucs2_path(call.r0, 260);
-                let to = self.read_guest_ucs2_path(call.r1, 260);
+                let from = self.read_guest_path(call.r0, 260);
+                let to = self.read_guest_path(call.r1, 260);
                 let ok = match self.vfs.read(&from) {
                     Ok(data) => {
                         let copied = data.to_vec();
@@ -4062,7 +4117,7 @@ impl VxpMachine {
             // dropping every file under the prefix is the closest real
             // equivalent and keeps a caller's retry loop from spinning.
             "vm_file_rmdir" => {
-                let prefix = self.read_guest_ucs2_path(call.r0, 260);
+                let prefix = self.read_guest_path(call.r0, 260);
                 for key in self.vfs.find(&format!("{prefix}\\*")) {
                     self.vfs.remove(&key.0);
                 }
@@ -4072,7 +4127,7 @@ impl VxpMachine {
             }
             // vm_file_set_attributes(path, attr) -> 0 when the file exists.
             "vm_file_set_attributes" => {
-                let path = self.read_guest_ucs2_path(call.r0, 260);
+                let path = self.read_guest_path(call.r0, 260);
                 self.cpu.regs[0] = if self.vfs.exists(&path) { 0 } else { u32::MAX };
                 self.cpu.set_pc(self.cpu.regs[14]);
                 return ApiDispatch::Continue;
