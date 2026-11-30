@@ -15,6 +15,7 @@
       generation of MTK-based phones.
     </p>
     <p class="links">
+      <a href="play.html">Play in browser</a>
       <a href="https://github.com/AloysHF/VxpEmu">GitHub</a>
       <a href="https://github.com/AloysHF/VxpEmu/releases">Releases</a>
       <a href="https://discord.gg/E4SQjXUkZy">Discord</a>
@@ -25,12 +26,21 @@
     <section>
       <h2>Status</h2>
       <p>
-        Experimental. Package format detection (regular, compressed, and ELF
-        <code>.vxp</code> plus VRE 1.x <code>.axf</code>), the headless
-        standalone frontend, and the libretro core skeleton are in place; the
-        ARM interpreter and the <code>vm_</code> API bridge are under active
-        development.
+        Experimental (0.1.0). Package format detection (regular, compressed,
+        and ELF <code>.vxp</code> plus VRE 1.x <code>.axf</code>), the ARMv5TE
+        interpreter, a working <code>vm_</code> API bridge, an event-driven
+        frame loop that renders real frames, a headless standalone frontend,
+        and a libretro core are in place. Compatibility is still limited;
+        save states, audio, Thumb code, and network services are not
+        implemented yet. See the
+        <a href="https://github.com/AloysHF/VxpEmu/blob/master/docs/Game-Compatibility.md">compatibility list</a>
+        for verified titles.
       </p>
+    </section>
+
+    <section id="compat">
+      <h2>Compatibility gallery</h2>
+      <div id="compat-list"><p>Loading compatibility data…</p></div>
     </section>
 
     <section>
@@ -41,6 +51,9 @@
         <li><a href="https://github.com/AloysHF/VxpEmu/blob/master/docs/Game-Compatibility.md">Game Compatibility</a></li>
         <li><a href="https://github.com/AloysHF/VxpEmu/blob/master/docs/Standalone-Emulator.md">Standalone Emulator</a></li>
         <li><a href="https://github.com/AloysHF/VxpEmu/blob/master/docs/RetroArch-Core.md">RetroArch Core</a></li>
+        <li><a href="https://github.com/AloysHF/VxpEmu/blob/master/docs/EmulatorJS-Core.md">EmulatorJS Core</a></li>
+        <li><a href="https://github.com/AloysHF/VxpEmu/blob/master/docs/Android-Libretro-Core.md">Android Core</a></li>
+        <li><a href="https://github.com/AloysHF/VxpEmu/blob/master/docs/iOS-Libretro-Core.md">iOS Core</a></li>
       </ul>
     </section>
   </main>
@@ -48,5 +61,35 @@
   <footer>
     <p>GPL-3.0-or-later. Not affiliated with Vogins or MediaTek.</p>
   </footer>
+
+  <script src="js/compat-data.js"></script>
+  <script>
+    (function () {
+      var root = document.getElementById("compat-list");
+      var data = window.VXP_COMPAT;
+      if (!root || !Array.isArray(data) || data.length === 0) {
+        if (root) root.innerHTML = "<p>No verified captures yet.</p>";
+        return;
+      }
+      root.innerHTML = "";
+      data.forEach(function (entry) {
+        var card = document.createElement("article");
+        var title = document.createElement("h3");
+        title.textContent = entry.title + " (" + entry.package + ")";
+        var meta = document.createElement("p");
+        meta.textContent = entry.status + " · " + entry.screen + " · " + entry.capture;
+        card.appendChild(title);
+        card.appendChild(meta);
+        if (entry.image) {
+          var img = document.createElement("img");
+          img.src = entry.image;
+          img.alt = entry.title + " capture";
+          img.style.maxWidth = "100%";
+          card.appendChild(img);
+        }
+        root.appendChild(card);
+      });
+    })();
+  </script>
 </body>
 </html>

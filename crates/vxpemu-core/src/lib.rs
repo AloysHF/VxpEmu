@@ -17,12 +17,13 @@
 //!
 //! # Status
 //!
-//! The crate currently implements package format detection, the zlib
-//! inflate path for compressed packages, and the screen, input, and virtual
-//! file system scaffolding around the execution environment. The ARM
-//! interpreter and the `vm_` API bridge are not implemented yet;
-//! [`VxpMachine::run_frame`] is a documented placeholder that keeps the
-//! screen content unchanged.
+//! Experimental. The crate implements package format detection (including
+//! the zlib path for compressed packages), an ARMv5TE interpreter, the
+//! application boot protocol, a `vm_` API bridge covering the common
+//! system, graphics, file, heap, and event services, an event-driven frame
+//! loop, and a platform-independent RGB565 screen. Thumb code, audio, save
+//! states, and network services are not implemented yet; unsupported
+//! encodings and `vm_` calls are reported rather than silently ignored.
 
 pub mod api;
 pub mod cpu;

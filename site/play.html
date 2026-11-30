@@ -1,0 +1,164 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>VxpEmu — Play in browser</title>
+  <meta name="description" content="Run local .vxp/.axf applications in the browser with EmulatorJS + the VxpEmu WASM core. Files stay in your browser.">
+  <link rel="stylesheet" href="css/style.css">
+  <style>
+    .play-page { max-width: 880px; margin: 0 auto; padding: 28px 22px 60px; }
+    .play-header { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; margin-bottom: 30px; }
+    .back { color: var(--accent); text-decoration: none; border: 1px solid var(--border); border-radius: 0.4rem; padding: 7px 12px; }
+    .play-title { font-size: clamp(28px, 4vw, 42px); margin: 0 0 8px; }
+    .play-subtitle { color: var(--muted); margin: 0 0 24px; max-width: 640px; }
+    .play-stage {
+      position: relative;
+      width: 100%;
+      aspect-ratio: 3 / 4;
+      max-width: 480px;
+      margin: 0 auto;
+      background: #000;
+      border: 2px solid var(--accent);
+      border-radius: 6px;
+      overflow: hidden;
+    }
+    #game { position: absolute; inset: 0; }
+    .play-overlay {
+      position: absolute; inset: 0; z-index: 5;
+      display: grid; place-items: center; text-align: center;
+      padding: 30px; background: rgba(16, 19, 26, 0.95);
+    }
+    .play-overlay[hidden] { display: none; }
+    .play-overlay h2 { margin: 0 0 10px; font-size: 20px; }
+    .play-overlay p { color: var(--muted); font-size: 14px; max-width: 380px; margin: 8px auto; }
+    .play-overlay .pick {
+      display: inline-block; margin-top: 14px; padding: 10px 18px;
+      border: 2px solid var(--accent); color: var(--accent);
+      border-radius: 4px; cursor: pointer;
+    }
+    .play-overlay .pick:hover { background: var(--accent); color: var(--text); }
+    .play-overlay.is-drop { outline: 4px dashed var(--accent); outline-offset: -14px; }
+    .play-overlay a { color: var(--accent); text-decoration: underline; }
+    .play-status-dot { display: inline-block; width: 9px; height: 9px; background: var(--accent); margin-right: 8px; border-radius: 50%; animation: pulse 1.4s infinite; }
+    @keyframes pulse { 50% { opacity: 0.25; } }
+    .play-controls { margin: 26px auto 0; max-width: 620px; color: var(--muted); font-size: 13px; }
+    .play-controls h3 { color: var(--text); font-size: 15px; margin-bottom: 10px; }
+    .play-controls kbd { display: inline-block; padding: 2px 7px; margin: 2px; color: var(--accent); background: var(--panel); border: 1px solid var(--border); border-radius: 3px; }
+    .play-reset { display: block; margin: 20px auto 0; }
+    .play-note { color: var(--muted); font-size: 12px; text-align: center; margin-top: 22px; }
+    @media (max-width: 640px) {
+      .play-overlay { padding: 18px; }
+      .play-controls { font-size: 12px; }
+    }
+  </style>
+</head>
+<body>
+  <main class="play-page">
+    <div class="play-header">
+      <a class="back" href="index.html">← Back home</a>
+      <a class="back" href="https://github.com/AloysHF/VxpEmu">GitHub</a>
+    </div>
+
+    <h1 class="play-title">Play in browser</h1>
+    <p class="play-subtitle">
+      Pick a local <code>.vxp</code> or <code>.axf</code> application and run it in
+      the browser. The core is experimental and not every title runs yet. The
+      file is loaded through a blob URL and is never uploaded.
+    </p>
+
+    <div class="play-stage" id="stage">
+      <div id="game"></div>
+      <div class="play-overlay" id="play-status"><p><span class="play-status-dot"></span>Loading core…</p></div>
+      <div class="play-overlay" id="play-picker" hidden>
+        <div>
+          <h2>Choose an application file</h2>
+          <p>Drop a <code>.vxp</code> or <code>.axf</code> file here, or use the button below. The file stays inside your browser.</p>
+          <label class="pick" for="game-file">Choose file</label>
+          <input id="game-file" type="file" accept=".vxp,.axf,application/octet-stream" hidden>
+          <p><a href="https://github.com/AloysHF/VxpEmu/blob/master/docs/Game-Compatibility.md">See tested titles</a></p>
+        </div>
+      </div>
+      <div class="play-overlay" id="play-error" hidden>
+        <div>
+          <h2>Runtime unavailable</h2>
+          <p><code>data/loader.js</code> is missing. Deploy the site through the Pages workflow, which fetches the EmulatorJS runtime and the VxpEmu WASM core.</p>
+        </div>
+      </div>
+    </div>
+
+    <button class="back play-reset" id="play-reset" type="button" hidden>Choose another application</button>
+
+    <div class="play-controls">
+      <h3>Controls</h3>
+      <p>Arrow keys / WASD move, Enter confirms, Z / X are the soft keys, and 0–9, * and # enter digits.</p>
+      <p><kbd>↑</kbd><kbd>↓</kbd><kbd>←</kbd><kbd>→</kbd><kbd>Enter</kbd><kbd>Z</kbd><kbd>X</kbd><kbd>0-9</kbd></p>
+    </div>
+    <p class="play-note">The browser core comes from the nightly build; application data remains the property of its owners.</p>
+  </main>
+
+  <script>
+  (function () {
+    "use strict";
+    var stage = document.getElementById("stage");
+    var statusLayer = document.getElementById("play-status");
+    var pickerLayer = document.getElementById("play-picker");
+    var errorLayer = document.getElementById("play-error");
+    var resetButton = document.getElementById("play-reset");
+    var fileInput = document.getElementById("game-file");
+    var booted = false;
+
+    function show(layer) {
+      [statusLayer, pickerLayer, errorLayer].forEach(function (node) { node.hidden = node !== layer; });
+    }
+
+    function boot(file) {
+      if (!file || booted) return;
+      booted = true;
+      show(statusLayer);
+      window.EJS_player = "#game";
+      window.EJS_core = "vxpemu";
+      window.EJS_gameUrl = URL.createObjectURL(file);
+      window.EJS_gameName = file.name;
+      window.EJS_pathtodata = "data/";
+      window.EJS_startOnLoaded = false;
+      window.EJS_backgroundColor = "#10131a";
+
+      var loader = document.createElement("script");
+      loader.src = "data/loader.js";
+      loader.onload = function () { show(null); resetButton.hidden = false; };
+      loader.onerror = function () { booted = false; show(errorLayer); };
+      document.head.appendChild(loader);
+    }
+
+    fileInput.addEventListener("change", function () { boot(fileInput.files[0]); });
+    resetButton.addEventListener("click", function () { window.location.reload(); });
+
+    var dragDepth = 0;
+    stage.addEventListener("dragenter", function (event) {
+      event.preventDefault();
+      dragDepth++;
+      pickerLayer.classList.add("is-drop");
+    });
+    stage.addEventListener("dragover", function (event) { event.preventDefault(); });
+    stage.addEventListener("dragleave", function (event) {
+      event.preventDefault();
+      dragDepth--;
+      if (dragDepth <= 0) { dragDepth = 0; pickerLayer.classList.remove("is-drop"); }
+    });
+    stage.addEventListener("drop", function (event) {
+      event.preventDefault();
+      dragDepth = 0;
+      pickerLayer.classList.remove("is-drop");
+      var file = event.dataTransfer.files[0];
+      if (file && /\.(vxp|axf)$/i.test(file.name)) boot(file);
+    });
+
+    // Show the picker only when the Pages workflow has supplied the runtime.
+    fetch("data/loader.js", { method: "HEAD" })
+      .then(function (response) { show(response.ok ? pickerLayer : errorLayer); })
+      .catch(function () { show(errorLayer); });
+  })();
+  </script>
+</body>
+</html>

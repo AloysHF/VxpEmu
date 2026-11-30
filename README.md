@@ -1,6 +1,7 @@
 # VxpEmu — A VRE/MRE (.vxp) application emulator written in Rust
 
 <p align="center">
+  <a href="https://aloyshf.github.io/VxpEmu/"><img src="https://img.shields.io/badge/Website-VxpEmu-4F8CFF?logo=githubpages&logoColor=white" alt="Website"></a>
   <a href="https://github.com/AloysHF/VxpEmu/actions/workflows/ci.yml"><img src="https://github.com/AloysHF/VxpEmu/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <a href="https://git.libretro.com/libretro/vxpemu/-/pipelines"><img src="https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fgit.libretro.com%2Fapi%2Fv4%2Fprojects%2Flibretro%252Fvxpemu%2Fpipelines%3Fref%3Dmaster%26per_page%3D1&query=%24%5B0%5D.status&label=Pipeline%20Status&logo=gitlab&cacheSeconds=300" alt="Gitlab Pipeline Status" ></a>
   <a href="https://github.com/AloysHF/VxpEmu/releases/latest"><img src="https://img.shields.io/github/v/release/AloysHF/VxpEmu" alt="Release"></a>
@@ -103,11 +104,43 @@ workspace uses edition 2021. Use `cargo build --workspace` to build both
 frontends and the shared core. A plain `cargo build` builds the libretro
 core and its dependencies.
 
+## Architecture
+
+```
+crates/
+├── vxpemu-core/       Platform-independent emulator core (library)
+│   └── src/
+│       ├── format.rs      Package detection, inflate, compressed layout
+│       ├── tags.rs        VDE10 tag block + UCS-2/GB18030 decoding
+│       ├── loader.rs      ELF32/ARM header + PT_LOAD segments
+│       ├── memory.rs      Flat little-endian guest address space
+│       ├── cpu.rs         ARMv5TE user-mode interpreter
+│       ├── api.rs         vm_get_sym_entry symbol slots
+│       ├── emulator.rs    VxpMachine: boot, event loop, vm_ dispatch
+│       ├── display.rs     RGB565 framebuffer, text, blitting
+│       ├── input.rs       Feature-phone keypad model
+│       ├── vfs.rs         Guest file system + host persistence
+│       ├── vsprintf.rs    C-style guest string formatting
+│       └── error.rs       Shared thiserror enum
+├── vxpemu/            Standalone desktop frontend (headless modes)
+└── vxpemu-libretro/    Libretro core (cdylib named `vxpemu`)
+```
+
+The workspace `default-members` targets the libretro core so cross-target
+buildbots do not need desktop GUI libraries. See
+[Architecture](docs/architecture.md) for details.
+
 ## Documentation
 
 - [Architecture](docs/architecture.md)
 - [VXP Package Format](docs/Vxp-Format.md)
 - [Game Compatibility](docs/Game-Compatibility.md)
+- [Standalone Emulator](docs/Standalone-Emulator.md)
+- [RetroArch Core](docs/RetroArch-Core.md)
+- [Android Libretro Core](docs/Android-Libretro-Core.md)
+- [iOS Libretro Core](docs/iOS-Libretro-Core.md)
+- [EmulatorJS Core](docs/EmulatorJS-Core.md)
+- [Release Process](docs/Release-Process.md)
 - [Contributing](docs/CONTRIBUTING.md)
 
 ## License

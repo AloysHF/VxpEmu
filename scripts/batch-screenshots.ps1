@@ -1,10 +1,10 @@
 ﻿<#
 .SYNOPSIS
-    Capture screenshots for MRP packages.
+    Capture screenshots for VRE/MRE packages (.vxp and .axf).
 
 .DESCRIPTION
-    Runs the standalone emulator headlessly for every .vxp package under
-    the selected game directory. PNG screenshots are written to
+    Runs the standalone emulator headlessly for every .vxp/.axf package
+    under the selected game directory. PNG screenshots are written to
     docs/images. When no binary is supplied, the latest release binary is
     built before capture.
 
@@ -12,22 +12,18 @@
     Number of frames to run before capturing. Default: 200. Selected
     applications use capture-specific frame counts.
 
-.PARAMETER InstructionLimit
-    Total guest instruction budget for boot and each capture. Default:
-    512000000 (0 disables the cap).
-
 .PARAMETER Binary
     Path to the vxpemu executable. Default: the release build output.
 
 .PARAMETER GameDirectory
-    Directory searched recursively for .vxp packages.
+    Directory searched recursively for .vxp/.axf packages.
 
 .PARAMETER OutputDirectory
     Directory where PNG screenshots are written.
 
-.PARAMETER SystemDirectory
-    Optional directory with MRE device files, passed as --system-dir.
-    The emulator defaults to each package's parent directory when omitted.
+.PARAMETER PersistDirectory
+    Optional directory of guest save files, passed as --persist-dir. Seed
+    files (for example score.db) placed here are loaded at boot.
 
 .PARAMETER Press
     Repeatable frame:key schedule applied to every package without its own
@@ -38,13 +34,11 @@
 param(
     [ValidateRange(0, [int]::MaxValue)]
     [int]$Frames = 200,
-    [ValidateRange(0, [uint64]::MaxValue)]
-    [uint64]$InstructionLimit = 512000000,
     [string]$Binary = "",
     [Parameter(Mandatory)]
     [string]$GameDirectory,
     [string]$OutputDirectory = "",
-    [string]$SystemDirectory = "",
+    [string]$PersistDirectory = "",
     [string[]]$Press = @()
 )
 
@@ -103,11 +97,11 @@ $recipes = @{
 }
 
 $games = @(Get-ChildItem -LiteralPath $GameDirectory -Recurse -File |
-    Where-Object { $_.Extension -ieq ".vxp" } |
+    Where-Object { $_.Extension -ieq ".vxp" -or $_.Extension -ieq ".axf" } |
     Sort-Object FullName)
 
 if ($games.Count -eq 0) {
-    Write-Warning "No .vxp packages found under $GameDirectory"
+    Write-Warning "No .vxp/.axf packages found under $GameDirectory"
     exit 0
 }
 
@@ -184,10 +178,9 @@ foreach ($game in $games) {
     try {
         $captureArgs = @($game.FullName,
             "--screenshot", $outPath,
-            "--screenshot-frames", $captureFrames,
-            "--instruction-limit", $InstructionLimit)
-        if ($SystemDirectory) {
-            $captureArgs += @("--system-dir", $SystemDirectory)
+            "--screenshot-frames", $captureFrames)
+        if ($PersistDirectory) {
+            $captureArgs += @("--persist-dir", $PersistDirectory)
         }
         # PowerShell variables are case-insensitive: never bind $press here,
         # or the global -Press parameter is overwritten after the first game.

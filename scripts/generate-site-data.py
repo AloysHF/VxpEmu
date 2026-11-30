@@ -15,11 +15,17 @@ ROOT = Path(__file__).resolve().parent.parent
 DOC = ROOT / "docs" / "Game-Compatibility.md"
 OUT = ROOT / "site" / "js" / "compat-data.js"
 
+# Rows look like:
+#   | 1 | Title (`file.vxp`, MRE) | 240x320 | frame 12 | Boots | notes | notes |
+# The old form used an <img> tag in the capture column; both are accepted.
 ROW = re.compile(
-    r"^\|\s*(\d+)\s*\|\s*`([^`]+\.(?:vxp|axf))`\s*\|\s*([^|]+?)\s*"
-    r"\|\s*<img src=\"([^\"]+)\"[^>]*>\s*\|\s*([^|]+?)\s*"
+    r"^\|\s*(\d+)\s*\|\s*(.+?)\s*\|\s*([^|]+?)\s*"
+    r"\|\s*(.+?)\s*\|\s*([^|]+?)\s*"
     r"\|\s*([^|]+?)\s*\|\s*(.+?)\s*\|$"
 )
+PACKAGE = re.compile(r"`([^`]+\.(?:vxp|axf))`")
+IMAGE = re.compile(r'<img src="([^"]+)"')
+
 
 def main() -> int:
     text = DOC.read_text(encoding="utf-8")
@@ -28,16 +34,23 @@ def main() -> int:
         match = ROW.match(line.strip())
         if not match:
             continue
-        number, package, screen, image, status, capture, note = match.groups()
+        number, package_cell, screen, capture, status, capture_notes, note = match.groups()
+        pkg = PACKAGE.search(package_cell)
+        image = IMAGE.search(capture)
+        if not pkg:
+            continue
+        filename = pkg.group(1)
+        title = package_cell.split("(", 1)[0].strip()
         entries.append(
             {
                 "n": int(number),
-                "package": package,
-                "title": package.rsplit(".", 1)[0],
+                "package": filename,
+                "title": title or filename.rsplit(".", 1)[0],
                 "screen": screen.strip(),
-                "image": image.strip(),
+                "capture": IMAGE.sub("", capture).strip() or "—",
+                "image": image.group(1).strip() if image else "",
                 "status": status.strip(),
-                "capture": capture.strip(),
+                "captureNotes": capture_notes.strip(),
                 "note": note.strip(),
             }
         )
@@ -56,6 +69,7 @@ def main() -> int:
     )
     print(f"wrote {len(entries)} entries to {OUT.relative_to(ROOT)}")
     return 0
+
 
 if __name__ == "__main__":
     raise SystemExit(main())

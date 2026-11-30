@@ -19,7 +19,9 @@ vxpemu path/to/app.vxp --screenshot shot.png --screenshot-frames 200 \
   --press 30:lsk
 ```
 
-or `scripts/batch-screenshots.ps1 -GameDirectory <dir>` for a corpus.
+or `scripts/batch-screenshots.ps1 -GameDirectory <dir>` for a corpus. Guest
+save files can be supplied with `--persist-dir DIR`; the RetroArch core uses
+the frontend save directory automatically.
 
 ## Status legend
 
@@ -31,10 +33,11 @@ or `scripts/batch-screenshots.ps1 -GameDirectory <dir>` for a corpus.
 
 ## Compatibility list
 
-No titles verified yet — the ARM interpreter and `vm_` API bridge are
-under development. The table below will be filled by the verification
-pipeline as execution work lands.
+Execution is real but compatibility is still limited. The table below is
+filled from the deterministic capture pipeline as titles are verified; a
+title stays at **Boots** until its intended graphics and interaction are
+confirmed.
 
 | # | Package | Screen | Capture | Status | Run notes | Notes |
 |---|---------|--------|---------|--------|-----------|-------|
-| 1 | 贪吃蛇 (`*1.0.5.vxp`, MRE) | 240×320 | frame 12 PNG | Boots | `--screenshot-frames 12`: cyan fill background plus CJK text drawn through `vm_graphic_drawtext` (the "failed to open data file" diagnostic — save files absent in the in-memory VFS) | Execution reaches the PAINT event loop; needs `vm_file_*` persistence to progress past the diagnostic |
+| 1 | 贪吃蛇 (`*1.0.5.vxp`, MRE) | 240×320 | frame 12 | Boots | `--screenshot-frames 12`: cyan fill background plus CJK text drawn through `vm_graphic_drawtext` (a diagnostic screen whose format template comes from the unimplemented resource API) | Reaches the PAINT event loop and renders real guest output; needs `vm_res_get`/`vm_res_getsizes` to advance past the diagnostic |

@@ -8,7 +8,7 @@ sibling emulator repositories in this workspace family.
 ```
 crates/
   vxpemu-core/       Platform-independent emulator core
-  vxpemu/            Standalone desktop frontend (headless today; minifb window planned)
+  vxpemu/            Standalone desktop frontend (headless modes today; minifb window planned)
   vxpemu-libretro/   Libretro core for RetroArch (cdylib named `vxpemu`)
 ```
 
@@ -21,27 +21,33 @@ cross-compilation targets do not provide.
 
 | Module | Responsibility |
 |---|---|
-| `format` | Package format detection (regular / compressed / ELF `.vxp`, VRE 1.x `.axf`), zlib inflate for compressed packages, tag block parsing (`VDE10` TLV) |
-| `emulator` | `VxpMachine`: package + screen + keypad + files, advanced one frame at a time |
-| `display` | RGB565 framebuffer with dirty tracking |
+| `format` | Package format detection (regular / compressed / ELF `.vxp`, VRE 1.x `.axf`), zlib inflate, compressed-layout reconstruction |
+| `tags` | `VDE10` TLV tag block parsing and UCS-2 / GB18030 name decoding |
+| `loader` | ELF32/ARM header validation and PT_LOAD segment parsing |
+| `memory` | Flat little-endian guest address space (RAM, API slot region, idle marker) |
+| `cpu` | ARMv5TE user-mode interpreter: data processing, load/store, multiply, branches, API slot traps |
+| `api` | `vm_get_sym_entry` symbol-to-slot resolution table |
+| `emulator` | `VxpMachine`: package + CPU + screen + keypad + files + API bridge, boot protocol, event loop, `vm_` dispatch |
+| `display` | RGB565 framebuffer with dirty tracking, CJK text and blitting |
 | `input` | Feature-phone keypad model (`VxpKey`) |
-| `vfs` | In-memory guest file system with case-insensitive, slash-normalized paths |
+| `vfs` | Guest file system with case-insensitive, slash-normalized paths and host persistence |
+| `vsprintf` | C-style formatted string engine for guest `vm_vsprintf` |
 | `error` | Shared `thiserror` error enum |
 
-### Planned execution pipeline
+## Execution pipeline
 
 ```
 .vxp/.axf bytes
    │ format::read_package_info  (detect kind, inflate)
    ▼
 payload (ARM ELF image + resources + tag block)
-   │ ELF loader        (program headers, PIC segments, entry point)
+   │ loader + tag parser       (program headers, RAM size, entry point)
    ▼
 address space
    │ ARMv5TE interpreter (user mode, position-independent code)
    │ vm_get_sym_entry    (runtime symbol resolution to the API bridge)
    ▼
-vm_ API bridge      (display, input, audio, files, lifecycle events)
+vm_ API bridge      (display, input, files, heap, events, time)
    ▼
 Screen / Keypad / Vfs state   → frontends present one frame per tick
 ```
@@ -53,6 +59,8 @@ Key properties, following the house rules from the sibling projects:
 - Both frontends advance the guest clock at 30 frames per second
 - Error handling uses `thiserror` enums in the core and `anyhow` at the
   frontend boundaries
+- Unsupported `vm_` calls and unimplemented encodings are logged and reported
+  as halts, never silently ignored
 
 ## Platform background
 
@@ -66,16 +74,19 @@ is UCS-2. See [VXP Package Format](Vxp-Format.md) for the on-disk layouts.
 ## Frontends
 
 - **Standalone** (`crates/vxpemu`): the `vxpemu` binary. Headless modes
-  (`--info`, `--screenshot-frames`/`--screenshot` with `--press`
-  schedules) drive deterministic package inspection and corpus captures;
-  the interactive window lands with the interpreter.
+  (`--info`, `--exec-steps` with optional `--trace`, and
+  `--screenshot-frames`/`--screenshot` with `--press` schedules) drive
+  deterministic package inspection and corpus captures; guest files persist
+  via `--persist-dir`.
 - **Libretro** (`crates/vxpemu-libretro`): implements the libretro 1 ABI
-  surface; RetroPad buttons map onto the phone keypad.
+  surface; RetroPad buttons map onto the phone keypad. The staticlib target
+  also feeds the EmulatorJS/WASM build.
 
 ## Testing
 
-- Unit tests cover format detection, the inflate path, path normalization,
-  and the machine scaffold
+- 41 unit tests cover format detection, the inflate path, ELF parsing, tag
+  block decoding, memory, path normalization, the vsprintf engine, and CPU
+  instruction semantics
 - Regression tests for runtime bugs assert the semantic outcome of the fix
   and are verified by temporarily reverting the fix
 - Compatibility verification uses the deterministic headless capture

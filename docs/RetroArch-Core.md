@@ -1,8 +1,9 @@
 # RetroArch Core
 
-VxpEmu ships a libretro core (`vxpemu_libretro`) for RetroArch. The core
-currently loads content and advances placeholder frames; presentation and
-input become meaningful with the interpreter.
+VxpEmu ships a libretro core (`vxpemu_libretro`). The core loads a VRE/MRE
+package, drives the guest through the ARM interpreter and `vm_` API bridge,
+and presents the emulated RGB565 framebuffer through RetroArch's software
+video path.
 
 ## Building
 
@@ -21,7 +22,7 @@ crates/vxpemu-libretro/vxpemu_libretro.info → $RETROARCH/info/
 
 Prebuilt cores for Windows, macOS, Linux (x86_64, aarch64, i686, armhf),
 Android, iOS, webOS, and the browser (EmulatorJS) come from the rolling
-`nightly-build` release once execution lands.
+`nightly-build` release.
 
 ## Content
 
@@ -40,10 +41,16 @@ Android, iOS, webOS, and the browser (EmulatorJS) come from the rolling
 | Start | `5` |
 | Select | `*` |
 
-Touchscreen/pointer mapping to the phone screen lands with the interactive
-interpreter, mirroring the standalone frontend.
+Touchscreen/pointer mapping lands with the interactive input work, mirroring
+the standalone frontend.
+
+## Guest files
+
+Guest file writes persist under RetroArch's save directory for the content.
+Seed save files (for example `score.db`) placed there are loaded at boot.
 
 ## Save states
 
-Save states report size 0 while the machine has no serializable execution
-state; they will be enabled together with the interpreter.
+Not implemented yet. `retro_serialize_size` reports 0 and
+`retro_serialize`/`retro_unserialize` return false. Guest file persistence
+(see above) is available in the meantime.

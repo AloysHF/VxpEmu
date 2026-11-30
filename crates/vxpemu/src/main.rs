@@ -166,6 +166,17 @@ fn main() -> Result<()> {
             machine.run_frame();
         }
         let screen = machine.screen();
+        // Corpus gates (scripts/batch-screenshots.ps1) parse this line to
+        // distinguish a rendered frame from a blank or single-color one.
+        let mut nonzero = 0usize;
+        let mut colors = std::collections::HashSet::new();
+        for px in screen.pixels() {
+            if *px != 0 {
+                nonzero += 1;
+            }
+            colors.insert(*px);
+        }
+        println!("frame nonzero={} colors={}", nonzero, colors.len());
         let png = encode_png(screen)?;
         if let Some(path) = out {
             std::fs::write(&path, png)

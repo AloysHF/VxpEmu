@@ -1,8 +1,8 @@
 //! ELF image loading for `.vxp` / `.axf` packages.
 //!
 //! Packages are 32-bit little-endian ARM ELF images (e_machine 40). The
-//! loader validates the header and enumerates the loadable segments; the
-//! memory image construction lands with the interpreter work.
+//! loader validates the header and enumerates the loadable segments;
+//! [`crate::VxpMachine`] maps them into the guest address space at boot.
 
 use crate::error::VxpError;
 
