@@ -213,15 +213,10 @@ fn parse_compressed_image(data: &[u8], tags_offset: u32) -> Result<CompressedIma
 /// no ELF header; ELF-based layouts resolve it through the loader).
 pub fn read_package_info(data: &[u8], extension: Option<&str>) -> Result<PackageInfo, VxpError> {
     let kind = detect_package_kind(data, extension)?;
-    let tags = match crate::tags::TagBlock::parse(data) {
-        Ok(Some(t)) => Some(t),
-        Ok(None) => panic!(
-            "internal: parse None; len={} tail={:?}",
-            data.len(),
-            &data[data.len().saturating_sub(12)..]
-        ),
-        Err(e) => return Err(e),
-    };
+    // A tag-less package is legitimate: VRE 1.x `.axf` images are plain ELF
+    // and carry no MRE tag block at all. Metadata then falls back to the
+    // defaults the machine derives from the ELF itself.
+    let tags = crate::tags::TagBlock::parse(data)?;
 
     let (payload, entry_offset) = if kind == PackageKind::CompressedVxp {
         let tags_offset = tags

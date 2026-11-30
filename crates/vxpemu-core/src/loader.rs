@@ -24,6 +24,12 @@ const PT_LOAD: u32 = 1;
 const PT_DYNAMIC: u32 = 2;
 const PF_W: u32 = 2;
 
+pub const SHT_PROGBITS: u32 = 1;
+const SHT_NOBITS: u32 = 8;
+const SHF_WRITE: u32 = 1;
+const SHF_ALLOC: u32 = 2;
+const SHF_EXECINSTR: u32 = 4;
+
 const DT_NULL: u32 = 0;
 const DT_PLTRELSZ: u32 = 2;
 const DT_STRTAB: u32 = 5;
@@ -107,6 +113,34 @@ pub struct Relocation {
     pub symbol: Option<DynamicSymbol>,
 }
 
+/// A section header entry (`sh_type`/`sh_flags`/address range).
+#[derive(Debug, Clone, Copy)]
+pub struct Section {
+    pub kind: u32,
+    pub flags: u32,
+    pub addr: u32,
+    pub offset: u32,
+    pub size: u32,
+}
+
+impl Section {
+    pub fn is_alloc(&self) -> bool {
+        self.flags & SHF_ALLOC != 0
+    }
+
+    fn is_exec(&self) -> bool {
+        self.flags & SHF_EXECINSTR != 0
+    }
+
+    pub fn is_writable(&self) -> bool {
+        self.flags & SHF_WRITE != 0
+    }
+
+    fn end(&self) -> u32 {
+        self.addr.saturating_add(self.size)
+    }
+}
+
 /// A validated ELF image ready for segment extraction.
 #[derive(Debug)]
 pub struct ElfImage {
@@ -116,6 +150,18 @@ pub struct ElfImage {
     pub segments: Vec<Segment>,
     /// Dynamic relocations collected from `DT_REL`, `DT_RELA`, and `DT_JMPREL`.
     pub relocations: Vec<Relocation>,
+    /// Section headers, when the image carries a usable table.
+    pub sections: Vec<Section>,
+    /// VRE 1.x images link their writable data at address 0 and address it
+    /// through the static base register (R9/SB). `Some(text_end)` marks such
+    /// an image: the platform must place the RW block at `text_end` and set
+    /// R9 to that address.
+    pub text_end: Option<u32>,
+    /// Total size of the relocatable RW block (`text_end`-relative).
+    pub rw_size: Option<u32>,
+    /// Offset inside the RW block where the platform writes the
+    /// `vm_get_sym_entry` address. Discovered from the image's import stubs.
+    pub resolver_slot: Option<u32>,
 }
 
 impl ElfImage {
@@ -159,6 +205,7 @@ impl ElfImage {
                 "program header table outside image",
             ));
         }
+        let sections = parse_sections(image);
 
         let mut segments = Vec::new();
         let mut dynamic = None;
@@ -171,13 +218,29 @@ impl ElfImage {
             let p_memsz = u32::from_le_bytes(image[base + 20..base + 24].try_into().unwrap());
             let p_flags = u32::from_le_bytes(image[base + 24..base + 28].try_into().unwrap());
             match p_type {
-                PT_LOAD => segments.push(Segment {
-                    vaddr: p_vaddr,
-                    mem_size: p_memsz,
-                    file_size: p_filesz,
-                    file_offset: p_offset,
-                    writable: p_flags & PF_W != 0,
-                }),
+                PT_LOAD => {
+                    // Some VRE packers move the section and program header
+                    // tables to the front of the file and leave `p_offset`
+                    // pointing at the old header area. Trust the executable
+                    // section when the program header still points inside
+                    // the header tables.
+                    let file_offset = if (p_offset as usize) < ph_end {
+                        sections
+                            .iter()
+                            .find(|s| s.kind == SHT_PROGBITS && s.is_exec() && s.addr == p_vaddr)
+                            .map(|s| s.offset)
+                            .unwrap_or(p_offset)
+                    } else {
+                        p_offset
+                    };
+                    segments.push(Segment {
+                        vaddr: p_vaddr,
+                        mem_size: p_memsz,
+                        file_size: p_filesz,
+                        file_offset,
+                        writable: p_flags & PF_W != 0,
+                    })
+                }
                 PT_DYNAMIC => {
                     dynamic = Some((p_offset as usize, p_filesz as usize));
                 }
@@ -190,12 +253,233 @@ impl ElfImage {
             ));
         }
         let relocations = parse_relocations(image, &segments, dynamic)?;
+        let (text_end, rw_size) = vre_layout(&sections, entry);
+        let resolver_slot = if text_end.is_some() {
+            find_resolver_slot(image, &sections)
+        } else {
+            None
+        };
+        if std::env::var_os("VXP_DUMP_LAYOUT").is_some() {
+            eprintln!(
+                "elf: entry={entry:#x} sections={} vre={:?}/{:?} resolver_slot={:?}",
+                sections.len(),
+                text_end,
+                rw_size,
+                resolver_slot
+            );
+            for s in &sections {
+                eprintln!(
+                    "  sec kind={} flags={:#x} addr={:#x} off={:#x} size={:#x}",
+                    s.kind, s.flags, s.addr, s.offset, s.size
+                );
+            }
+        }
         Ok(Self {
             entry,
             segments,
             relocations,
+            sections,
+            text_end,
+            rw_size,
+            resolver_slot,
         })
     }
+}
+
+/// Read the section header table when it is well formed; a broken table is
+/// only informational for this loader, so it degrades to an empty list.
+fn parse_sections(image: &[u8]) -> Vec<Section> {
+    let shoff = u32::from_le_bytes([image[32], image[33], image[34], image[35]]) as usize;
+    let shentsize = u16::from_le_bytes([image[46], image[47]]) as usize;
+    let shnum = u16::from_le_bytes([image[48], image[49]]) as usize;
+    if shnum == 0 || shentsize != 40 {
+        return Vec::new();
+    }
+    let Some(end) = shoff.checked_add(shnum * shentsize) else {
+        return Vec::new();
+    };
+    if end > image.len() {
+        return Vec::new();
+    }
+    (0..shnum)
+        .map(|i| {
+            let base = shoff + i * shentsize;
+            let word = |offset: usize| {
+                u32::from_le_bytes(image[base + offset..base + offset + 4].try_into().unwrap())
+            };
+            Section {
+                kind: word(4),
+                flags: word(8),
+                addr: word(12),
+                offset: word(16),
+                size: word(20),
+            }
+        })
+        .collect()
+}
+
+/// Detect the VRE 1.x layout: writable sections linked at address 0 while
+/// the executable section sits at its normal `0x8000`-style base. Returns
+/// the end of the executable area (the RW base) and the RW block size.
+fn vre_layout(sections: &[Section], entry: u32) -> (Option<u32>, Option<u32>) {
+    let exec_base = sections
+        .iter()
+        .filter(|s| s.is_alloc() && s.is_exec() && s.addr != 0)
+        .map(|s| s.addr)
+        .min();
+    let Some(exec_base) = exec_base else {
+        return (None, None);
+    };
+    let mut text_end = 0u32;
+    let mut rw_end = 0u32;
+    let mut relocatable = false;
+    for section in sections {
+        if !section.is_alloc() || section.size == 0 {
+            continue;
+        }
+        if section.is_exec() && section.addr >= exec_base {
+            text_end = text_end.max(section.end());
+        } else if section.is_writable() && section.kind != SHT_NOBITS && section.addr < exec_base {
+            // Writable data linked at a low address is SB-relative.
+            rw_end = rw_end.max(section.end());
+            relocatable = true;
+        } else if section.kind == SHT_NOBITS && section.is_writable() && section.addr < exec_base {
+            rw_end = rw_end.max(section.end());
+            relocatable = true;
+        }
+    }
+    if !relocatable || text_end <= entry {
+        return (None, None);
+    }
+    (Some(text_end), Some(rw_end))
+}
+
+/// Find the RW-relative slot where the platform must publish the
+/// `vm_get_sym_entry` address. VRE images contain one import stub per API
+/// function; both the ARM and Thumb stub shapes load the resolver from a
+/// fixed RW slot, so the slot is recovered from the first stub that parses.
+fn find_resolver_slot(image: &[u8], sections: &[Section]) -> Option<u32> {
+    for section in sections {
+        if section.kind != SHT_PROGBITS || !section.is_alloc() || !section.is_exec() {
+            continue;
+        }
+        let start = section.offset as usize;
+        let end = start.saturating_add(section.size as usize).min(image.len());
+        if start >= end {
+            continue;
+        }
+        let data = &image[start..end];
+        if let Some(slot) = scan_arm_stub(data) {
+            return Some(slot);
+        }
+        if let Some(slot) = scan_thumb_stub(data, section.addr) {
+            return Some(slot);
+        }
+    }
+    None
+}
+
+fn word_at(data: &[u8], offset: usize) -> Option<u32> {
+    data.get(offset..offset + 4)
+        .map(|b| u32::from_le_bytes(b.try_into().unwrap()))
+}
+
+fn half_at(data: &[u8], offset: usize) -> Option<u16> {
+    data.get(offset..offset + 2)
+        .map(|b| u16::from_le_bytes(b.try_into().unwrap()))
+}
+
+/// ARM stub shape:
+/// `ldr r4,[pc,#n]; add r4,r4,r9; ldr r0,[r4,#c]; cmp r0,#0; bne; ldr r1,[r4,#0x220]`
+fn scan_arm_stub(data: &[u8]) -> Option<u32> {
+    let mut offset = 20usize;
+    while offset + 4 <= data.len() {
+        if word_at(data, offset)? != 0xE594_1220 {
+            offset += 4;
+            continue;
+        }
+        let bne = word_at(data, offset - 4)?;
+        let cmp = word_at(data, offset - 8)?;
+        let load = word_at(data, offset - 12)?;
+        if bne & 0xFF00_0000 != 0x1A00_0000
+            || cmp != 0xE350_0000
+            || load & 0xFFFF_F000 != 0xE594_0000
+        {
+            offset += 4;
+            continue;
+        }
+        // Locate `add r4, r4, r9` a few instructions earlier.
+        let mut add_pos = None;
+        for back in (16..48).step_by(4) {
+            if offset < back {
+                break;
+            }
+            if word_at(data, offset - back)? == 0xE084_4009 {
+                add_pos = Some(offset - back);
+                break;
+            }
+        }
+        let Some(add_pos) = add_pos else {
+            offset += 4;
+            continue;
+        };
+        let mut found = None;
+        for back in (4..64).step_by(4) {
+            if add_pos < back {
+                break;
+            }
+            let k = add_pos - back;
+            let insn = word_at(data, k)?;
+            if insn & 0x0FFF_0000 == 0x059F_0000 && (insn >> 12) & 0xF == 4 {
+                let literal = k + 8 + (insn & 0xFFF) as usize;
+                if let Some(table) = word_at(data, literal) {
+                    found = Some(table.wrapping_add(0x220));
+                }
+                break;
+            }
+        }
+        if found.is_some() {
+            return found;
+        }
+        offset += 4;
+    }
+    None
+}
+
+/// Thumb stub shape:
+/// `ldr r1,[pc,#n]; add r1,sb; ldr r1,[r1]; blx r1` with the name pointer
+/// materialised by `adr r0, #k` in between. The literal is the RW slot.
+fn scan_thumb_stub(data: &[u8], section_addr: u32) -> Option<u32> {
+    // add r1, sb / ldr r1, [r1] / blx r1
+    let tail = [0x4449u16, 0x6809, 0x4788];
+    let mut offset = 0usize;
+    while offset + 8 <= data.len() {
+        if half_at(data, offset)? != tail[0]
+            || half_at(data, offset + 2)? != tail[1]
+            || half_at(data, offset + 4)? != tail[2]
+        {
+            offset += 2;
+            continue;
+        }
+        for back in (2..24).step_by(2) {
+            if offset < back {
+                break;
+            }
+            let k = offset - back;
+            let insn = half_at(data, k)?;
+            if insn & 0xFF00 == 0x4900 {
+                let va = section_addr as usize + k;
+                let literal_va = ((va + 4) & !3) + (insn & 0xFF) as usize * 4;
+                let literal = literal_va.wrapping_sub(section_addr as usize);
+                if let Some(slot) = word_at(data, literal) {
+                    return Some(slot);
+                }
+                break;
+            }
+        }
+        offset += 2;
+    }
+    None
 }
 
 fn slice<'a>(

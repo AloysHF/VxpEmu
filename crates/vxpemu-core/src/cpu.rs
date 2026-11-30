@@ -140,7 +140,10 @@ impl Cpu {
             self.regs[1],
             self.regs[13]
         );
-        if !self.condition_holds((instruction >> 28) as u8) {
+        // Cond 0xF is the unconditional (BLX immediate) class, not a
+        // predicate; it must reach the decoder.
+        let condition = (instruction >> 28) as u8;
+        if condition != 0xF && !self.condition_holds(condition) {
             self.regs[15] += 4;
             self.instructions += 1;
             return StepOutcome::Ran;
@@ -364,10 +367,17 @@ impl Cpu {
     fn data_process_or_misc(&mut self, bits: u32, mem: &mut Memory) -> Result<u32, StepError> {
         // BX / BLX register: cond 0001 0010 1111 1111 1111 x001 rn
         // (BLX is the v5TE form the compilers emit for API calls).
-        let masked = bits & 0x0FFF_FFD0;
+        // Only the low nibble is the register, so mask just that: bit 5
+        // is what separates BX (tail call, LR preserved) from BLX (link).
+        let masked = bits & 0x0FFF_FFF0;
         if masked == 0x012F_FF10 || masked == 0x012F_FF30 {
             let target = self.regs[(bits & 0xF) as usize];
-            if masked & 0x20 != 0 || bits >> 24 & 1 != 0 {
+            // BX must leave LR alone. The VRE import trampolines depend on
+            // this: they `pop {r4, lr}` to restore the caller's return
+            // address and then `bx` into the resolved API slot, so writing
+            // LR here would send the API return into the literal pool that
+            // follows the trampoline.
+            if masked == 0x012F_FF30 {
                 self.regs[14] = self.regs[15] + 4;
             }
             // Bit 0 selects Thumb state; `set_pc` handles the transition.
@@ -377,11 +387,16 @@ impl Cpu {
         if bits & 0x90 == 0x90 && bits >> 22 & 0x3F == 0 {
             return self.multiply(bits);
         }
+        // SWP / SWPB: cond 0001 0000 B 00 Rn Rd 0000 1001 Rm. Checked before
+        // the halfword path because both share the bit-7/bit-4 marker, and
+        // only SWP has the 0000 1001 tail.
+        if bits & 0x0FB0_0FF0 == 0x0100_0090 {
+            return self.swap(bits, mem);
+        }
         // Halfword / signed transfer: bit7 and bit4 set in quadrant 000.
+        // Bit 24 is the P bit here, not a SWP marker, so anything that gets
+        // this far is a halfword/signed/doubleword transfer.
         if bits & 0x90 == 0x90 {
-            if bits & 0x0100_0000 != 0 {
-                return Err(StepError::Unimplemented("SWP swap"));
-            }
             return self.halfword_transfer(bits, mem);
         }
         // MRS: cond 00 0100 1 00 1111 rd 000000000000 — verified against
@@ -673,37 +688,75 @@ impl Cpu {
         Ok(self.regs[15] + 4)
     }
 
-    /// Halfword and signed-byte/halfword transfers (bit7+bit4 set in
-    /// quadrant 000).
+    /// SWP / SWPB: read the word (or byte) at `Rn`, store `Rm` there, and
+    /// return the previous value in `Rd`.
     ///
-    /// Encoding table by the S (bit22) and H (bit5) flags:
-    /// - S=0, H=1: LDRH / STRH (unsigned halfword)
-    /// - S=1, H=1: LDRSH (sign-extended halfword; L=0 is UNPREDICTABLE)
-    /// - S=1, H=0: LDRSB (sign-extended byte; L=0 is UNPREDICTABLE)
-    /// - S=0, H=0: v5TE double-word LDRD/STRD
+    /// The instruction exists for interlocked access; with a single guest
+    /// thread the swap is naturally atomic.
+    fn swap(&mut self, bits: u32, mem: &mut Memory) -> Result<u32, StepError> {
+        let rd = (bits >> 12) & 0xF;
+        let rn = (bits >> 16) & 0xF;
+        let rm = bits & 0xF;
+        let byte = bits & 0x0040_0000 != 0;
+        let addr = self.reg_pc_aware(rn as u8);
+        let value = self.reg_pc_aware(rm as u8);
+        let previous = if byte {
+            let old = mem.read8(addr)?;
+            mem.write8(addr, value as u8)?;
+            u32::from(old)
+        } else {
+            let old = mem.read32(addr)?;
+            mem.write32(addr, value)?;
+            old
+        };
+        if rd != 15 {
+            self.regs[rd as usize] = previous;
+        }
+        Ok(self.regs[15] + 4)
+    }
+
+    /// Extra load/store transfers (bit7 and bit4 set in quadrant 000).
     ///
-    /// The offset is an 8-bit immediate split around the flag fields
-    /// (immH:immL) or a bare register; P/U/W addressing matches the word
-    /// transfer decode.
+    /// Bit 22 is the *immediate/register* selector here, not a flag: the
+    /// operation is named by the S/H pair on bits 6 and 5.
+    ///
+    /// - S=0, H=1: LDRH / STRH
+    /// - S=1, H=1: LDRSH (L=0 is the v5TE STRD)
+    /// - S=1, H=0: LDRSB (L=0 is UNPREDICTABLE)
+    /// - S=0, H=0: v5TE LDRD / STRD
+    ///
+    /// The immediate form packs an 8-bit offset as imm4H:imm4L on bits
+    /// 11..8 and 3..0; the register form takes a bare `Rm` on bits 3..0
+    /// with bits 11..8 as SBZ. P/U/W addressing matches the word decode.
     fn halfword_transfer(&mut self, bits: u32, mem: &mut Memory) -> Result<u32, StepError> {
         let rd = (bits >> 12) & 0xF;
         let rn = (bits >> 16) & 0xF;
         let load = bits >> 20 & 1 != 0;
-        let s_flag = bits >> 22 & 1 != 0;
         let writeback = bits >> 21 & 1 != 0;
+        // Bit 22 selects the immediate form; bits 6 and 5 are the S/H pair
+        // that names the operation.
+        let immediate = bits >> 22 & 1 != 0;
         let up = bits >> 23 & 1 != 0;
         let pre_index = bits >> 24 & 1 != 0;
-        let h_flag = bits >> 5 & 1 != 0;
+        let sign = bits >> 6 & 1 != 0;
+        let half = bits >> 5 & 1 != 0;
 
-        let offset = if s_flag {
-            if bits >> 12 & 0xF != 0 {
-                return Err(StepError::Unimplemented(
-                    "halfword register form with nonzero SBZ",
-                ));
-            }
-            self.regs[(bits & 0xF) as usize]
-        } else {
+        // LDRH/STRH live on S=0,H=1. The remaining combinations are the
+        // signed loads (S=1) and the v5TE double-word forms, which share
+        // this encoding: S=0/H=0 for LDRD and STRD, and S=1/H=1 with L=0
+        // for STRD.
+        if (!sign && !half) || (sign && half && !load) {
+            return self.doubleword_transfer(bits, mem);
+        }
+        if sign && !load {
+            // S=1,H=0 with L=0 has no defined operation.
+            return Err(StepError::Unimplemented("signed store"));
+        }
+
+        let offset = if immediate {
             (((bits >> 8) & 0xF) << 4) | (bits & 0xF)
+        } else {
+            self.reg_pc_aware((bits & 0xF) as u8)
         };
         let offset = if up { offset } else { offset.wrapping_neg() };
 
@@ -721,16 +774,11 @@ impl Cpu {
             base
         };
 
-        // LDRD/STRD (v5TE double word) ride S=0,H=0.
-        if !s_flag && !h_flag {
-            return Err(StepError::Unimplemented("LDRD/STRD double-word transfer"));
-        }
-
         if load {
-            let value = if !s_flag {
+            let value = if !sign {
                 // LDRH
                 u32::from(mem.read16(address)?)
-            } else if h_flag {
+            } else if half {
                 // LDRSH: sign-extend the loaded halfword.
                 let raw = mem.read16(address)?;
                 ((raw as i16) as i32) as u32
@@ -747,15 +795,70 @@ impl Cpu {
             }
             self.regs[rd as usize] = value;
         } else {
-            if s_flag {
-                return Err(StepError::Unimplemented("signed store"));
-            }
             // STRH
             let value = self.regs[rd as usize] as u16;
             mem.write16(address, value)?;
             if !pre_index || writeback {
                 self.regs[rn as usize] = final_base;
             }
+        }
+        Ok(self.regs[15] + 4)
+    }
+
+    /// v5TE LDRD / STRD: move a register pair to two consecutive words.
+    ///
+    /// The pair is `Rt` and `Rt+1`, so `Rt` must leave room for its
+    /// successor; the offset is a four-bit immediate scaled by four or a
+    /// bare register, with the usual P/U/W addressing.
+    fn doubleword_transfer(&mut self, bits: u32, mem: &mut Memory) -> Result<u32, StepError> {
+        let rt = (bits >> 12) & 0xF;
+        let rn = (bits >> 16) & 0xF;
+        let load = bits >> 20 & 1 != 0;
+        let writeback = bits >> 21 & 1 != 0;
+        let immediate = bits >> 22 & 1 != 0;
+        let up = bits >> 23 & 1 != 0;
+        let pre_index = bits >> 24 & 1 != 0;
+
+        if rt >= 14 {
+            return Err(StepError::Unimplemented(
+                "LDRD/STRD pair overlapping PC or LR",
+            ));
+        }
+
+        let offset = if immediate {
+            (bits & 0xF) << 2
+        } else {
+            self.reg_pc_aware((bits & 0xF) as u8)
+        };
+        let offset = if up { offset } else { offset.wrapping_neg() };
+
+        let base = self.reg_pc_aware(rn as u8);
+        let address = if pre_index {
+            base.wrapping_add(offset)
+        } else {
+            base
+        };
+        let final_base = if pre_index && writeback {
+            address
+        } else if !pre_index {
+            address.wrapping_add(offset)
+        } else {
+            base
+        };
+
+        if load {
+            let low = mem.read32(address)?;
+            let high = mem.read32(address.wrapping_add(4))?;
+            self.regs[rt as usize] = low;
+            self.regs[rt as usize + 1] = high;
+        } else {
+            let low = self.regs[rt as usize];
+            let high = self.regs[rt as usize + 1];
+            mem.write32(address, low)?;
+            mem.write32(address.wrapping_add(4), high)?;
+        }
+        if !pre_index || writeback {
+            self.regs[rn as usize] = final_base;
         }
         Ok(self.regs[15] + 4)
     }
@@ -836,6 +939,11 @@ impl Cpu {
     }
 
     fn branch(&mut self, bits: u32) -> Result<u32, StepError> {
+        // Cond 0xF in the 101 space is BLX immediate, not a conditional
+        // branch: it always executes and switches to Thumb.
+        if bits >> 28 == 0xF {
+            return self.system_family(bits);
+        }
         let link = bits >> 24 & 1 != 0;
         let offset = (bits & 0x00FF_FFFF) << 2;
         let signed = ((offset << 8) as i32) >> 8;
@@ -847,7 +955,10 @@ impl Cpu {
 
     /// Quadrant 110/111: SWI, BLX immediate, and the coprocessor space.
     fn system_family(&mut self, bits: u32) -> Result<u32, StepError> {
-        if bits & 0x0F00_0000 == 0x0F00_0000 {
+        // SWI / svc is `cond 1111 imm24` with a real condition field;
+        // cond=1111 belongs to the unconditional extension space instead
+        // (BLX immediate, PLD/PLI), which shares bits 27..24 = 1111.
+        if bits >> 28 != 0xF && bits & 0x0F00_0000 == 0x0F00_0000 {
             return Err(StepError::Unimplemented("SWI / svc call"));
         }
         // BLX immediate: cond must be 0xF (1111), bits 27..25 = 101.
@@ -1316,7 +1427,12 @@ impl Cpu {
                 }
             }
             let popped_pc = if bits & 0x0100 != 0 {
-                let value = mem.read32(addr)? | 1;
+                // Thumb `POP {PC}` interworks on bit 0 exactly like a
+                // `BX`: an ARM routine that reached Thumb code through
+                // `BLX` pushed an even return address and must come back
+                // in ARM state. Forcing bit 0 here strands the guest in
+                // Thumb and it decodes the ARM caller as halfwords.
+                let value = mem.read32(addr)?;
                 addr = addr.wrapping_add(4);
                 Some(value)
             } else {
@@ -1330,9 +1446,12 @@ impl Cpu {
         }
 
         // ADD/SUB SP, #imm.
+        // ADD/SUB SP, #imm7*4. Bit 7 selects SUB; bits 15..8 are fixed at
+        // 0xB0, so testing any higher bit here would never select SUB and
+        // the stack pointer would move the wrong way.
         if bits & 0xFF00 == 0xB000 {
             let offset = u32::from(bits & 0x7F) * 4;
-            if bits & 0x0200 != 0 {
+            if bits & 0x0080 != 0 {
                 self.regs[13] = self.regs[13].wrapping_sub(offset);
             } else {
                 self.regs[13] = self.regs[13].wrapping_add(offset);
@@ -1401,7 +1520,13 @@ impl Cpu {
             } else {
                 u32::from((bits & 0x07FE) >> 1) << 2
             };
-            let mut offset = (sign << 24) | (sign << 23) | (sign << 22) | (imm10 << 12) | low;
+            // I1 = NOT(J1 XOR S), I2 = NOT(J2 XOR S): deriving them from the
+            // sign bit alone only holds within +/-4 MiB, so decode J1/J2.
+            let j1 = u32::from((bits >> 13) & 1);
+            let j2 = u32::from((bits >> 11) & 1);
+            let i1 = u32::from(j1 ^ sign == 0);
+            let i2 = u32::from(j2 ^ sign == 0);
+            let mut offset = (sign << 24) | (i1 << 23) | (i2 << 22) | (imm10 << 12) | low;
             if offset & (1 << 24) != 0 {
                 offset = offset.wrapping_sub(1 << 25);
             }
@@ -1410,7 +1535,12 @@ impl Cpu {
             if is_bl {
                 return Ok(base.wrapping_add(offset) | 1);
             }
-            return Ok(base.wrapping_add(offset));
+            // BLX(1) hands control to ARM code: the target is
+            // Align(PC,4) plus the offset, so a suffix that sits at
+            // `pc % 4 == 2` must round down before adding. Skipping the
+            // alignment lands the guest two bytes into the target and the
+            // ARM decoder then reads Thumb data as instructions.
+            return Ok((base & !3).wrapping_add(offset));
         }
         // Unconditional branch (T2 encoding).
         if bits & 0xF800 == 0xE000 {
@@ -1715,5 +1845,34 @@ mod tests {
         assert!(matches!(outcome, StepOutcome::Ran), "got {outcome:?}");
         assert_eq!(cpu.pc(), CODE + 0x200);
         assert!(!cpu.is_thumb());
+    }
+}
+
+#[cfg(test)]
+mod scratch_tests {
+    use super::*;
+    use crate::memory::Memory;
+
+    #[test]
+    fn push_pair_decrements_sp_by_eight() {
+        let base = crate::memory::RAM_BASE;
+        let mut cpu = Cpu::new(base + 0x1000);
+        let mut mem = Memory::new(0x10000);
+        cpu.regs[13] = base + 0x2000;
+        cpu.regs[4] = 0xAA;
+        cpu.regs[14] = 0xBB;
+        mem.write32(base + 0x1000, 0xE92D_4010).unwrap(); // push {r4, lr}
+        let _ = cpu.step(&mut mem);
+        assert_eq!(cpu.regs[13], base + 0x1FF8, "sp after push {{r4,lr}}");
+        assert_eq!(mem.read32(base + 0x1FF8).unwrap(), 0xAA);
+        assert_eq!(mem.read32(base + 0x1FFC).unwrap(), 0xBB);
+
+        // Now the matching pop must restore both registers.
+        mem.write32(base + 0x1004, 0xE8BD_4010).unwrap(); // pop {r4, lr}
+        cpu.regs[15] = base + 0x1004;
+        let _ = cpu.step(&mut mem);
+        assert_eq!(cpu.regs[13], base + 0x2000, "sp after pop");
+        assert_eq!(cpu.regs[4], 0xAA, "r4 after pop");
+        assert_eq!(cpu.regs[14], 0xBB, "lr after pop");
     }
 }

@@ -253,7 +253,32 @@ impl ArgSource for GuestArgs<'_> {
     }
 }
 
-/// Guest-side  resolver: NUL-terminated byte strings in guest memory.
+/// Variadic arguments of a live guest call: the register-passed words
+/// first, then the overflow arguments on the guest stack.
+///
+/// Under the AAPCS the first three variadic words arrive in R1-R3 (R0 holds
+/// the fixed format argument), and everything after that sits at the top of
+/// the caller's stack.
+pub struct RegThenStackArgs<'m> {
+    pub memory: &'m Memory,
+    pub sp: u32,
+    pub regs: [u32; 3],
+    pub index: usize,
+}
+
+impl ArgSource for RegThenStackArgs<'_> {
+    fn next_arg(&mut self) -> Option<u32> {
+        let index = self.index;
+        self.index += 1;
+        if index < self.regs.len() {
+            return Some(self.regs[index]);
+        }
+        let offset = (index - self.regs.len()) as u32 * 4;
+        self.memory.read32(self.sp.wrapping_add(offset)).ok()
+    }
+}
+
+/// Guest-side `%s` resolver: NUL-terminated byte strings in guest memory.
 pub struct GuestStrings<'m> {
     pub memory: &'m Memory,
 }
