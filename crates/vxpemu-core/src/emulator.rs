@@ -603,9 +603,6 @@ pub struct VxpMachine {
     /// Guest pointer registered through `vm_reg_res_provider`: the app's own
     /// `(resid, VMINT* len) -> VMUINT8*` resource getter.
     res_provider: u32,
-    /// Guest-side canvas buffer most recently flushed to the screen; draw
-    /// calls target it so their output survives the next flush.
-    last_flush_buf: Option<u32>,
     /// Bump-allocator cursor within the heap region.
     heap_cursor: u32,
     /// Blocks currently handed to the guest, as `(address, length)`.
@@ -956,7 +953,6 @@ impl VxpMachine {
             volume: 80,
             next_midi_id: 0,
             res_provider: 0,
-            last_flush_buf: None,
             handles: Default::default(),
             // Handles start at 1: the guest treats a zero handle as the
             // failure marker (CMP R0,#0 after vm_file_open drives the
@@ -1553,6 +1549,19 @@ impl VxpMachine {
             return u32::MAX;
         }
         0
+    }
+
+    /// Publish `text` as a NUL-terminated UCS-2 string inside the API
+    /// scratch block and return its guest address.
+    fn publish_wide_string(&mut self, text: &str) -> u32 {
+        let ptr = self.next_api_string_slot();
+        let mut bytes: Vec<u8> = Vec::new();
+        for unit in text.encode_utf16() {
+            bytes.extend_from_slice(&unit.to_le_bytes());
+        }
+        bytes.extend_from_slice(&[0, 0]);
+        let _ = self.memory.write_bytes(ptr, &bytes);
+        ptr
     }
 
     /// Next 256-byte string slot inside the API scratch block.
@@ -3151,26 +3160,23 @@ impl VxpMachine {
             // vm_graphic_flush_layer(VMUINT8* buf, VMINT handle): copy the
             // guest-side layer image into the layer and compose it onto the
             // screen framebuffer.
+            // vm_graphic_flush_layer(VMINT* handles, VMINT count) presents the
+            // listed layers. The frame composite already walks every layer in
+            // creation order, so this only has to ask for the next frame; the
+            // earlier reading of the arguments — buffer plus handle — copied
+            // the handle array itself into a layer and corrupted any title
+            // that had more than one.
             "vm_graphic_flush_layer" => {
-                // Track the canvas the guest just presented; draw calls
-                // (drawtext etc.) paint there so their output survives the
-                // next flush.
-                self.last_flush_buf = Some(call.r0);
                 // Presenting from inside the paint handler asks for the next
                 // frame, exactly like `vm_graphic_flush_buffer`.
                 if self.paint_active {
                     self.paint_requested = true;
                 }
-                let handle = call.r1 as usize;
-                if let Some(layer) = self.layers.get_mut(handle) {
-                    let bytes = usize::from(layer.w) * usize::from(layer.h) * 2;
-                    let mut tmp = vec![0u8; bytes];
-                    self.memory.read_bytes(call.r0, &mut tmp);
-                    #[allow(clippy::chunks_exact_to_as_chunks)]
-                    for (i, chunk) in tmp.chunks_exact(2).enumerate() {
-                        layer.buffer[i] = u16::from_le_bytes([chunk[0], chunk[1]]);
-                    }
-                }
+                let count = call.r1.min(self.layers.len() as u32).min(8);
+                let handles: Vec<u32> = (0..count)
+                    .filter_map(|index| self.memory.read32(call.r0 + index * 4).ok())
+                    .collect();
+                log::trace!("flush_layer {handles:?}");
                 self.cpu.regs[0] = 0;
                 self.cpu.set_pc(self.cpu.regs[14]);
                 return ApiDispatch::Continue;
@@ -3238,13 +3244,17 @@ impl VxpMachine {
             // answers 'e' for the removable card and 'c' for the phone's own
             // storage; the letters are what the guest folds into its path
             // templates, so they are not interchangeable with 'A'/'C'.
+            // vm_get_removeable_driver() / vm_get_system_driver() return the
+            // *path* of the drive as a `VMWSTR` — titles concatenate the
+            // result with their own file names. Returning the bare drive
+            // letter made every one of them dereference `0x65`.
             "vm_get_removeable_driver" | "vm_get_removable_driver" => {
-                self.cpu.regs[0] = u32::from(b'e');
+                self.cpu.regs[0] = self.publish_wide_string("e:\\");
                 self.cpu.set_pc(self.cpu.regs[14]);
                 return ApiDispatch::Continue;
             }
             "vm_get_system_driver" => {
-                self.cpu.regs[0] = u32::from(b'c');
+                self.cpu.regs[0] = self.publish_wide_string("c:\\");
                 self.cpu.set_pc(self.cpu.regs[14]);
                 return ApiDispatch::Continue;
             }
@@ -3487,6 +3497,10 @@ impl VxpMachine {
                 return ApiDispatch::Continue;
             }
             "vm_audio_suspend_bg_play"
+            | "vm_audio_resume_bg_play"
+            | "vm_audio_pause_bg_play"
+            | "vm_audio_stop_bg_play"
+            | "vm_audio_set_bg_play_volume"
             | "vm_get_sys_scene"
             | "vm_mul_lang_init"
             | "vm_init_window_system"
