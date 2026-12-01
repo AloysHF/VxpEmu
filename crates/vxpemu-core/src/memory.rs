@@ -17,6 +17,27 @@ pub const API_END: u32 = 0xF001_0000;
 /// guest returned to the firmware.
 pub const IDLE_ADDR: u32 = 0xFFFF_0000;
 
+/// Parse a `0x`-prefixed or bare hex word from an environment variable.
+fn parse_word(text: String) -> Option<u32> {
+    let text = text.trim().trim_start_matches("0x");
+    u32::from_str_radix(text, 16).ok()
+}
+
+/// Parse `<hex>` or `<hex>-<hex>` into a half-open range.
+fn parse_range(text: String) -> Option<(u32, u32)> {
+    let text = text.trim().to_owned();
+    match text.split_once('-') {
+        Some((lo, hi)) => Some((
+            parse_word(lo.to_owned())?,
+            parse_word(hi.to_owned())?.max(parse_word(lo.to_owned())? + 1),
+        )),
+        None => {
+            let lo = parse_word(text)?;
+            Some((lo, lo + 4))
+        }
+    }
+}
+
 /// Fault on a guest memory access outside the RAM image.
 #[derive(Debug, thiserror::Error)]
 #[error("memory fault: {kind} {size} bytes at {addr:#010x}")]
@@ -52,21 +73,38 @@ pub struct Memory {
     /// wrote and later read back as zero gets traced to its clobberer.
     #[serde(default)]
     watch: Option<(u32, u32)>,
+    /// Debug aid: `VXP_WATCH_R=<hex>[-<hex>]` logs the reads that overlap
+    /// that range. Paired with `pc_hint` it answers "which code decided
+    /// this value was garbage?".
+    #[serde(skip)]
+    watch_read: Option<(u32, u32)>,
+    #[serde(skip)]
+    watch_read_left: std::cell::Cell<u32>,
+    /// Guest PC of the instruction being executed, published by the
+    /// emulator so the watch reports can name the culprit.
+    #[serde(skip)]
+    pub pc_hint: u32,
 }
 
 impl Memory {
     /// Allocate RAM covering `RAM_BASE + size`.
     pub fn new(size: usize) -> Self {
-        let watch = std::env::var("VXP_WATCH").ok().and_then(|text| {
-            u32::from_str_radix(text.trim().trim_start_matches("0x"), 16)
-                .ok()
-                .map(|addr| (addr, 32))
-        });
+        let watch = std::env::var("VXP_WATCH").ok().and_then(parse_word);
+        let watch_read = std::env::var("VXP_WATCH_R").ok().and_then(parse_range);
         Self {
             buf: vec![0; RAM_BASE as usize + size],
             protected: Vec::new(),
-            watch,
+            watch: watch.map(|addr| (addr, 32)),
+            watch_read,
+            watch_read_left: std::cell::Cell::new(32),
+            pc_hint: 0,
         }
+    }
+
+    /// Whether a watch is active, so the emulator can skip publishing the
+    /// guest PC on the hot path when nothing is listening.
+    pub fn watching(&self) -> bool {
+        self.watch.is_some() || self.watch_read.is_some()
     }
 
     /// Report a write that overlaps the watched word.
@@ -77,19 +115,34 @@ impl Memory {
         if left == 0 || addr > target || addr.saturating_add(size) <= target {
             return;
         }
-        // Bulk copies (image loading, canvas flushes) are noise: the watch
-        // exists to find the single scalar store that clobbers a slot.
-        if size > 4 {
-            return;
-        }
+        // Bulk copies are reported too — a whole-block copy is exactly how
+        // a relocated data image clobbers a header — but the byte dump is
+        // clipped so the log stays readable.
+        let shown = &bytes[..bytes.len().min(8)];
         let old = u32::from_le_bytes([
             self.buf[target as usize],
             self.buf[target as usize + 1],
             self.buf[target as usize + 2],
             self.buf[target as usize + 3],
         ]);
-        log::warn!("watch {target:#010x}: {old:#010x} <- write at {addr:#010x} {bytes:02x?}");
+        log::warn!(
+            "watch {target:#010x}: {old:#010x} <- write at {addr:#010x} len={size} {shown:02x?} pc={:#010x}",
+            self.pc_hint
+        );
         self.watch = Some((target, left - 1));
+    }
+
+    /// Report a read that overlaps the watched range.
+    fn trace_read(&self, addr: u32, size: u32) {
+        let Some((lo, hi)) = self.watch_read else {
+            return;
+        };
+        let left = self.watch_read_left.get();
+        if left == 0 || addr >= hi || addr.saturating_add(size) <= lo {
+            return;
+        }
+        log::warn!("watch-read {addr:#010x}+{size} pc={:#010x}", self.pc_hint);
+        self.watch_read_left.set(left - 1);
     }
 
     fn range(&self, addr: u32, size: usize) -> Result<usize, MemFault> {
@@ -116,15 +169,18 @@ impl Memory {
     }
 
     pub fn read8(&self, addr: u32) -> Result<u8, MemFault> {
+        self.trace_read(addr, 1);
         Ok(self.buf[self.range(addr, 1)?])
     }
 
     pub fn read16(&self, addr: u32) -> Result<u16, MemFault> {
+        self.trace_read(addr, 2);
         let s = self.range(addr, 2)?;
         Ok(u16::from_le_bytes([self.buf[s], self.buf[s + 1]]))
     }
 
     pub fn read32(&self, addr: u32) -> Result<u32, MemFault> {
+        self.trace_read(addr, 4);
         let s = self.range(addr, 4)?;
         Ok(u32::from_le_bytes([
             self.buf[s],

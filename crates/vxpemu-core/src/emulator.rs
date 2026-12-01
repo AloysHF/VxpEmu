@@ -816,10 +816,24 @@ impl VxpMachine {
         let mut cpu = Cpu::new(entry);
 
         let vre = vre;
+        // The initialised head of the RW block is *not* moved by the loader
+        // alone: the image carries a start-up copy stub whose source is an
+        // absolute address in the loaded image, and the packer places that
+        // source immediately after the code. Leaving the boot block on top of
+        // it fed the stub the boot words instead of the data image, which is
+        // how the SoYou titles ended up with a screen header of
+        // `[0, 0xF0000000, heap_base]`. Reserve the head and put the boot
+        // block above it instead.
+        let rw_head_end = rw_image
+            .iter()
+            .map(|(offset, bytes)| offset + bytes.len() as u32)
+            .max()
+            .unwrap_or(0);
         let data_base = match &vre {
-            // The VRE boot block lives immediately below the static base, in
-            // the 0x80-byte gap the linker leaves between code and RW data.
-            Some(layout) => RAM_BASE + layout.text_end + VRE_BOOT_BLOCK_SIZE,
+            Some(layout) => {
+                let boot = layout.text_end + rw_head_end;
+                RAM_BASE + ((boot + 3) & !3) + VRE_BOOT_BLOCK_SIZE
+            }
             None => RAM_BASE + segments_total + 0x80,
         };
         let heap_base = match &vre {
@@ -1137,6 +1151,9 @@ impl VxpMachine {
                 continue;
             }
 
+            if self.memory.watching() {
+                self.memory.pc_hint = self.cpu.pc();
+            }
             match self.cpu.step(&mut self.memory) {
                 StepOutcome::Ran => {
                     // The budget bounds executed instructions: a guest that
@@ -2633,8 +2650,8 @@ impl VxpMachine {
                 let path = self.read_guest_path(call.r0, 260);
                 let mode = call.r1;
                 let exists = self.vfs.exists(&path);
-                log::debug!(
-                    "OPEN-D: path={:?} mode={} exists={} key={:?}",
+                log::trace!(
+                    "file_open path={:?} mode={} exists={} key={:?}",
                     path,
                     mode,
                     exists,
@@ -2678,12 +2695,7 @@ impl VxpMachine {
             // vm_file_read(VMFILE h, void* data, VMUINT length,
             // VMUINT* nread) -> bytes read, also stored through nread.
             "vm_file_read" => {
-                log::debug!(
-                    "READPROBE: h={} buf={:#x} len={}",
-                    call.r0,
-                    call.r1,
-                    call.r2
-                );
+                log::trace!("file_read h={} buf={:#x} len={}", call.r0, call.r1, call.r2);
                 let read = self
                     .handles
                     .get_mut(&call.r0)
