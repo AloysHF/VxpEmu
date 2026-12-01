@@ -3754,6 +3754,7 @@ impl VxpMachine {
             | "vm_audio_resume_bg_play"
             | "vm_audio_pause_bg_play"
             | "vm_audio_stop_bg_play"
+            | "vm_audio_stop"
             | "vm_audio_set_bg_play_volume"
             | "vm_get_sys_scene"
             | "vm_mul_lang_init"
@@ -4925,6 +4926,35 @@ impl VxpMachine {
             "vm_start_sensor" => {
                 log::debug!("acknowledged sensor subscription {}", call.r0);
                 self.cpu.regs[0] = 0;
+                self.cpu.set_pc(self.cpu.regs[14]);
+                return ApiDispatch::Continue;
+            }
+            // vm_get_sysconf(VMINT* out) fills the platform configuration
+            // block. The titles allocate it (0x80 bytes) and only read the
+            // fields they understand, so a zeroed block reports "no
+            // configuration" and every caller falls back to its defaults.
+            "vm_get_sysconf" => {
+                if call.r0 != 0 {
+                    let zeros = vec![0u8; 0x80];
+                    let _ = self.memory.write_bytes(call.r0, &zeros);
+                }
+                self.cpu.regs[0] = 0;
+                self.cpu.set_pc(self.cpu.regs[14]);
+                return ApiDispatch::Continue;
+            }
+            // vm_sms_get_sc_address_syn(VMWSTR dst, VMINT size) -> the
+            // service-centre number of the emulated network. Titles that bill
+            // per message call it on start-up and refuse to continue when it
+            // reports failure, so the number is filled in; nothing is ever
+            // sent.
+            "vm_sms_get_sc_address_syn" => {
+                let cap = call.r1 as usize / 2;
+                if call.r0 != 0 && cap > 1 {
+                    self.write_guest_ucs2(call.r0, "+8613800000000", cap);
+                    self.cpu.regs[0] = 0;
+                } else {
+                    self.cpu.regs[0] = u32::MAX;
+                }
                 self.cpu.set_pc(self.cpu.regs[14]);
                 return ApiDispatch::Continue;
             }
