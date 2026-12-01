@@ -1008,7 +1008,12 @@ impl Cpu {
         }
         // BLX immediate: cond must be 0xF (1111), bits 27..25 = 101.
         if bits >> 28 == 0xF && bits & 0x0E00_0000 == 0x0A00_0000 {
-            let offset = ((bits & 0x00FF_FFFF) << 2) | ((bits >> 23 & 1) << 24);
+            // `1111 101H imm24`: the H bit is bit 24 and lands at bit 1 of the
+            // offset, so the target stays halfword aligned. Reading H from
+            // bit 23 and folding it into bit 24 instead leaves the branch two
+            // bytes short of every Thumb entry point, and the guest then
+            // executes the tail of the preceding function.
+            let offset = ((bits & 0x00FF_FFFF) << 2) | (((bits >> 24) & 1) << 1);
             let signed = ((offset << 6) as i32) >> 6;
             self.regs[14] = self.regs[15] + 4;
             let target = self.regs[15].wrapping_add(8).wrapping_add(signed as u32);
@@ -1825,6 +1830,25 @@ mod tests {
         assert!(matches!(outcome, StepOutcome::Ran), "got {outcome:?}");
         assert_eq!(cpu.pc(), crate::memory::RAM_BASE + 0x9000);
         assert!(cpu.is_thumb());
+    }
+
+    #[test]
+    fn blx_immediate_lands_on_the_halfword_entry() {
+        // `1111 101H imm24` at CODE. With H set, the target is the offset
+        // plus 2, so the guest enters two bytes past the halfword-aligned
+        // base. Dropping H lands in the middle of the previous Thumb
+        // instruction, and the caller then runs its tail instead of the
+        // function it asked for.
+        let imm24 = 0x0000_0010u32; // +0x40 bytes from PC+8
+        let h = 1u32 << 24;
+        let instr = 0xFA00_0000 | h | imm24;
+        let (cpu, _mem, outcome) = run(instr, |_, _| {});
+        assert!(matches!(outcome, StepOutcome::Ran), "got {outcome:?}");
+        assert!(cpu.is_thumb());
+        assert_eq!(cpu.pc(), CODE + 8 + 0x40 + 2);
+        // The return address is the instruction after the call, with a
+        // halfword-aligned (ARM) encoding.
+        assert_eq!(cpu.regs[14], CODE + 4);
     }
 
     #[test]

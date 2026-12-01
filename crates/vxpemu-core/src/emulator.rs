@@ -1149,6 +1149,12 @@ impl VxpMachine {
                 let Some(event) = queue.pop_front() else {
                     // Idle with nothing left to deliver: the guest is
                     // waiting for the next frame.
+                    if self.call_trace && self.frames == 0 {
+                        // A title that parks on the first frame without
+                        // having asked for anything did not get far; the
+                        // call sites show where its start-up stopped.
+                        self.report_call_chain(self.cpu.pc());
+                    }
                     break;
                 };
                 budget = budget.saturating_sub(1);
