@@ -17,6 +17,14 @@ use crate::error::VxpError;
 #[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct Vfs {
     files: BTreeMap<String, Vec<u8>>,
+    /// Alternative names that resolve to an existing entry.
+    ///
+    /// The firmware ships the package as a single file that the application
+    /// addresses both as its executable and as its resource archive
+    /// (`<name>.res`), so the same bytes answer to several names. Aliases are
+    /// deliberately invisible to [`Vfs::find`]: the guest asked for a file,
+    /// not for an extra directory entry.
+    aliases: BTreeMap<String, String>,
     persist_root: Option<std::path::PathBuf>,
 }
 
@@ -146,17 +154,42 @@ impl Vfs {
         self.files.insert(key, data);
     }
 
+    /// Publish `data` under `path` and under every extra name in `names`.
+    ///
+    /// The aliases follow the primary entry, so a later write to `path` is
+    /// visible through them without duplicating the bytes.
+    pub fn write_with_aliases(&mut self, path: &str, names: &[String], data: Vec<u8>) {
+        self.write(path, data);
+        let target = Self::normalize(path);
+        for name in names {
+            let alias = Self::normalize(name);
+            if alias != target {
+                self.aliases.insert(alias, target.clone());
+            }
+        }
+    }
+
+    /// Resolve a guest path to the key that holds its bytes.
+    fn resolve(&self, path: &str) -> Option<&String> {
+        let key = Self::normalize(path);
+        if let Some(found) = self.files.get_key_value(&key) {
+            return Some(found.0);
+        }
+        let target = self.aliases.get(&key)?;
+        self.files.contains_key(target).then_some(target)
+    }
+
     /// Read a file.
     pub fn read(&self, path: &str) -> Result<&[u8], VxpError> {
-        self.files
-            .get(&Self::normalize(path))
+        self.resolve(path)
+            .and_then(|key| self.files.get(key))
             .map(Vec::as_slice)
             .ok_or(VxpError::NotImplemented("vfs file-not-found mapping"))
     }
 
     /// Whether the file exists.
     pub fn exists(&self, path: &str) -> bool {
-        self.files.contains_key(&Self::normalize(path))
+        self.resolve(path).is_some()
     }
 
     /// Delete a file, ignoring missing entries.
@@ -176,8 +209,8 @@ impl Vfs {
 
     /// Size of a stored file, if present.
     pub fn size_of(&self, path: &str) -> Option<u32> {
-        self.files
-            .get(&Self::normalize(path))
+        self.resolve(path)
+            .and_then(|key| self.files.get(key))
             .map(|d| d.len() as u32)
     }
 
@@ -203,7 +236,8 @@ impl Vfs {
 
     /// Read up to `size` bytes from `offset`, truncating at EOF.
     pub fn read_range(&self, path: &str, offset: u32, size: usize) -> Option<Vec<u8>> {
-        let data = self.files.get(&Self::normalize(path))?;
+        let key = self.resolve(path)?;
+        let data = self.files.get(key)?;
         let start = offset as usize;
         if start > data.len() {
             return Some(Vec::new());
@@ -213,7 +247,10 @@ impl Vfs {
 
     /// Write bytes at `offset`, extending with zeros as needed.
     pub fn write_range(&mut self, path: &str, offset: u32, data: &[u8]) {
-        let key = Self::normalize(path);
+        let key = match self.resolve(path) {
+            Some(found) => found.clone(),
+            None => Self::normalize(path),
+        };
         let end = offset as usize + data.len();
         {
             let file = self.files.entry(key.clone()).or_default();

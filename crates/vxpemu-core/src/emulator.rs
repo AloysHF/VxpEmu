@@ -967,10 +967,17 @@ impl VxpMachine {
         // it. Publishing the package image under that name is what makes
         // `vm_file_open`, `vm_file_read` and the resource offset queries see
         // the same bytes the firmware hands out.
+        //
+        // The same file is also reachable as `<name>.vxp` and `<name>.res`:
+        // on a handset the executable and its resource archive are one file
+        // that the platform publishes under both names, and titles derive the
+        // resource path from `vm_get_exec_filename` by swapping the
+        // extension.
         let mut vfs = Vfs::new();
         if let Some(name) = package.app_name.clone() {
             if !name.is_empty() {
-                vfs.write(&name, package.resource_bytes().to_vec());
+                let aliases = vec![format!("{name}.vxp"), format!("{name}.res")];
+                vfs.write_with_aliases(&name, &aliases, package.resource_bytes().to_vec());
             }
         }
 
@@ -4718,20 +4725,26 @@ impl VxpMachine {
                 self.cpu.set_pc(self.cpu.regs[14]);
                 return ApiDispatch::Continue;
             }
-            // vm_get_exec_filename(char *buf, VMINT size) -> success.
+            // vm_get_exec_filename(VMWSTR filename) -> 0 on success.
+            //
+            // The buffer is UCS-2 and the SDK agrees with every other MRE
+            // call on the "zero means success" convention; a title that gets
+            // a non-zero result treats the name as unavailable and aborts its
+            // own start-up (赵云传 did exactly that, then copied from a NULL
+            // path).
             "vm_get_exec_filename" | "vm_get_filename" => {
+                if call.r0 == 0 {
+                    self.cpu.regs[0] = u32::MAX;
+                    self.cpu.set_pc(self.cpu.regs[14]);
+                    return ApiDispatch::Continue;
+                }
                 let name = self
                     .package
                     .app_name
                     .clone()
                     .unwrap_or_else(|| "app".to_owned());
-                let mut bytes = name.into_bytes();
-                let limit = call.r1.saturating_sub(1).min(255) as usize;
-                bytes.truncate(limit);
-                if self.memory.write_bytes(call.r0, &bytes).is_ok() {
-                    let _ = self.memory.write8(call.r0 + bytes.len() as u32, 0);
-                }
-                self.cpu.regs[0] = 1;
+                self.write_guest_ucs2(call.r0, &name, 260);
+                self.cpu.regs[0] = 0;
                 self.cpu.set_pc(self.cpu.regs[14]);
                 return ApiDispatch::Continue;
             }
@@ -5318,6 +5331,60 @@ impl VxpMachine {
                 let text = self.read_guest_ucs2_path(call.r0, 4096);
                 let prefix = self.read_guest_ucs2_path(call.r1, 4096);
                 self.cpu.regs[0] = u32::from(text.starts_with(&prefix));
+                self.cpu.set_pc(self.cpu.regs[14]);
+                return ApiDispatch::Continue;
+            }
+            // vm_wends_with(text, suffix) -> 1 when `text` ends with `suffix`.
+            "vm_wends_with" => {
+                let text = self.read_guest_ucs2_path(call.r0, 4096);
+                let suffix = self.read_guest_ucs2_path(call.r1, 4096);
+                self.cpu.regs[0] = u32::from(text.ends_with(&suffix));
+                self.cpu.set_pc(self.cpu.regs[14]);
+                return ApiDispatch::Continue;
+            }
+            // vm_wstrchr(text, VMWCHAR c) -> pointer to the first match, or 0.
+            // The guest pointer arithmetic is in UCS-2 units.
+            "vm_wstrchr" => {
+                let text = self.read_guest_ucs2_path(call.r0, 4096);
+                let needle = char::from_u32(call.r1 & 0xFFFF).unwrap_or('\0');
+                self.cpu.regs[0] = match text.find(needle) {
+                    Some(byte_index) => call.r0 + (byte_index * 2) as u32,
+                    None => 0,
+                };
+                self.cpu.set_pc(self.cpu.regs[14]);
+                return ApiDispatch::Continue;
+            }
+            // vm_wstrstr(haystack, needle) -> pointer to the first match, or 0.
+            "vm_wstrstr" => {
+                let text = self.read_guest_ucs2_path(call.r0, 4096);
+                let needle = self.read_guest_ucs2_path(call.r1, 4096);
+                self.cpu.regs[0] = match text.find(&needle) {
+                    Some(byte_index) => call.r0 + (byte_index * 2) as u32,
+                    None => 0,
+                };
+                self.cpu.set_pc(self.cpu.regs[14]);
+                return ApiDispatch::Continue;
+            }
+            // vm_wstrncmp(a, b, n) -> <0, 0, >0. The SDK reports the ordering
+            // of the first differing unit, so compare unit by unit rather than
+            // through the UTF-8 encoding.
+            "vm_wstrncmp" => {
+                let count = call.r2.min(4096) as usize;
+                let left: Vec<char> = self.read_guest_ucs2_path(call.r0, count).chars().collect();
+                let right: Vec<char> = self.read_guest_ucs2_path(call.r1, count).chars().collect();
+                let mut result = 0i32;
+                for index in 0..count {
+                    let a = left.get(index).copied().unwrap_or('\0');
+                    let b = right.get(index).copied().unwrap_or('\0');
+                    if a != b {
+                        result = a as i32 - b as i32;
+                        break;
+                    }
+                    if a == '\0' {
+                        break;
+                    }
+                }
+                self.cpu.regs[0] = result as u32;
                 self.cpu.set_pc(self.cpu.regs[14]);
                 return ApiDispatch::Continue;
             }
