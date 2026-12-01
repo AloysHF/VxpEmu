@@ -11,6 +11,7 @@ use minifb::{Key, Window, WindowOptions};
 use std::collections::HashSet;
 use std::path::PathBuf;
 
+use vxpemu_core::display::ScreenSize;
 use vxpemu_core::{read_package_info, VxpKey, VxpMachine, FRAME_RATE};
 
 /// Host-key to guest-key mapping, following the feature-phone frontends in
@@ -50,6 +51,11 @@ struct Args {
     /// Positive integer scale factor for the interactive window.
     #[arg(long, default_value_t = 2, value_parser = clap::value_parser!(u32).range(1..))]
     scale: u32,
+
+    /// Emulated panel size as `WIDTHxHEIGHT`. Defaults to the size named by
+    /// the package path, then to 240x320.
+    #[arg(long, value_name = "WxH")]
+    screen: Option<String>,
 
     /// Run without opening a window; print frame statistics and exit.
     #[arg(long)]
@@ -233,7 +239,15 @@ fn main() -> Result<()> {
         return Ok(());
     }
 
-    let mut machine = VxpMachine::new(info)?;
+    let screen_size = match args.screen.as_deref().map(ScreenSize::parse) {
+        Some(Some(size)) => size,
+        Some(None) => anyhow::bail!(
+            "--screen expects WIDTHxHEIGHT, e.g. 240x400 (got {:?})",
+            args.screen.as_deref().unwrap_or_default()
+        ),
+        None => ScreenSize::resolve(Some(&args.package_path)),
+    };
+    let mut machine = VxpMachine::with_screen(info, screen_size)?;
     if let Some(dir) = args.persist_dir.clone() {
         machine.set_persist_dir(dir);
     }

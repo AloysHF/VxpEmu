@@ -41,7 +41,7 @@ pub mod vfs;
 pub mod vsprintf;
 
 pub use cpu::{ApiCall, Cpu, StepOutcome};
-pub use display::Screen;
+pub use display::{Screen, ScreenSize};
 pub use emulator::{BootInfo, HaltReason, VxpMachine, FRAME_RATE, INSTRUCTIONS_PER_FRAME};
 pub use error::VxpError;
 pub use format::{detect_package_kind, read_package_info, PackageInfo, PackageKind};

@@ -112,6 +112,10 @@ const STRING_SCAN_LIMIT: u32 = 4096;
 /// guest's behalf, so a bogus size cannot allocate arbitrary host memory.
 const MEMORY_MOVE_LIMIT: u32 = 1024 * 1024;
 
+/// How many nested call sites `VXP_BT` keeps before a fault discards the
+/// oldest. Deep enough for a menu callback chain, short enough to read.
+const CALL_RING_DEPTH: usize = 64;
+
 /// Draw entry points that may target the screen before any layer exists.
 ///
 /// VRE 1.x titles draw straight to the framebuffer with handle 0 and never
@@ -623,6 +627,13 @@ pub struct VxpMachine {
     /// stubs read. VRE images relocate their own writable block at startup,
     /// which can clear the slot, so the machine re-asserts it every frame.
     resolver_slot_addr: Option<u32>,
+    /// Debug aid: `VXP_BT=1` records the most recent call sites so a fault
+    /// prints the chain that led to it. A bare fault address rarely says
+    /// which of several callers passed the bad pointer.
+    #[serde(skip)]
+    call_trace: bool,
+    #[serde(skip)]
+    call_ring: Vec<(u32, u32)>,
 
     /// Graphics layers; layer 0 is the primary screen canvas.
     layers: Vec<Layer>,
@@ -738,6 +749,17 @@ impl VxpMachine {
     /// argument block at `data_base - 0x80` (`SP`, symbol-entry slot,
     /// heap base, heap limit, stack size).
     pub fn new(package: PackageInfo) -> Result<Self, VxpError> {
+        Self::with_screen(package, crate::display::ScreenSize::default())
+    }
+
+    /// Build a machine with an explicit panel size.
+    ///
+    /// The panel is a device property, not part of the package, so the
+    /// frontend picks it (see [`crate::display::ScreenSize`]).
+    pub fn with_screen(
+        package: PackageInfo,
+        screen_size: crate::display::ScreenSize,
+    ) -> Result<Self, VxpError> {
         let ram_size = package
             .tags
             .as_ref()
@@ -929,7 +951,7 @@ impl VxpMachine {
         }
 
         Ok(Self {
-            screen: Screen::new(240, 320),
+            screen: Screen::new(screen_size.width, screen_size.height),
             keypad: Keypad::default(),
             vfs,
             package,
@@ -943,6 +965,8 @@ impl VxpMachine {
             font_size: 12,
             api_string_slot: 0,
             resolver_slot_addr,
+            call_trace: std::env::var("VXP_BT").is_ok_and(|v| v != "0"),
+            call_ring: Vec::new(),
             layers: Vec::new(),
             images: Vec::new(),
             active_layer: 0,
@@ -1166,6 +1190,12 @@ impl VxpMachine {
             if self.memory.watching() {
                 self.memory.pc_hint = self.cpu.pc();
             }
+            let tracing_calls = self.call_trace;
+            let (call_pc, call_lr) = if tracing_calls {
+                (self.cpu.pc(), self.cpu.regs[14])
+            } else {
+                (0, 0)
+            };
             match self.cpu.step(&mut self.memory) {
                 StepOutcome::Ran => {
                     // The budget bounds executed instructions: a guest that
@@ -1173,6 +1203,26 @@ impl VxpMachine {
                     // inside a single frame forever.
                     budget = budget.saturating_sub(1);
                     self.instructions = self.instructions.saturating_add(1);
+                    if tracing_calls {
+                        // `bl`/`blx` set LR to the instruction after the call,
+                        // so a LR that now points just past this PC marks a
+                        // real call. Loading LR from memory (`ldm .., {lr}`)
+                        // and `mov lr, rN` leave some other value behind and
+                        // are ignored.
+                        let return_addr = self.cpu.regs[14] & !1;
+                        let called = self.cpu.regs[14] != call_lr
+                            && (return_addr == call_pc.wrapping_add(4)
+                                || return_addr == call_pc.wrapping_add(2));
+                        if called {
+                            if self.call_ring.len() >= CALL_RING_DEPTH {
+                                self.call_ring.remove(0);
+                            }
+                            self.call_ring.push((call_pc, self.cpu.pc() & !1));
+                        }
+                    }
+                    if tracing_calls && self.memory.take_watch_flag() {
+                        self.report_call_chain(self.memory.pc_hint);
+                    }
                 }
                 StepOutcome::Idle => {}
                 StepOutcome::Unimplemented {
@@ -1181,6 +1231,7 @@ impl VxpMachine {
                     reason,
                 } => {
                     warn!("halt at {pc:#010x}: {reason} (instruction {instruction:#010x})");
+                    self.report_call_chain(pc);
                     self.halt = Some(HaltReason::Unimplemented {
                         pc,
                         instruction,
@@ -1190,6 +1241,7 @@ impl VxpMachine {
                 }
                 StepOutcome::Fault(fault) => {
                     warn!("halt: {fault}");
+                    self.report_call_chain(fault.addr);
                     // Register snapshot: a NULL-pointer fault is almost
                     // always a guest register that never received its
                     // boot-time value, so the state at the fault is the
@@ -1244,6 +1296,25 @@ impl VxpMachine {
                 }
             }));
         self.frames += 1;
+    }
+
+    /// Print the recorded call sites, newest last, when `VXP_BT` is on.
+    ///
+    /// The last entry is the call that produced the faulting PC, so reading
+    /// the list bottom-up reconstructs the decision that went wrong.
+    fn report_call_chain(&self, pc: u32) {
+        debug!(
+            "call chain enabled={} depth={}",
+            self.call_trace,
+            self.call_ring.len()
+        );
+        if !self.call_trace || self.call_ring.is_empty() {
+            return;
+        }
+        warn!("call chain into {pc:#010x} (oldest first):");
+        for (depth, (site, target)) in self.call_ring.iter().enumerate() {
+            warn!("  #{depth:02} {site:#010x} -> {target:#010x}");
+        }
     }
 
     /// Word pushed at `index` above the current stack pointer (5th+ call
@@ -1579,7 +1650,12 @@ impl VxpMachine {
     /// failed handle rather than handing out a pointer into the stack.
     fn alloc_guest_canvas(&mut self, bytes: u32) -> u32 {
         let limit = self.api_scratch();
-        self.guest_alloc(bytes, limit)
+        let ptr = self.guest_alloc(bytes, limit);
+        log::trace!(
+            "canvas alloc {bytes} -> {ptr:#010x} pc={:#010x}",
+            self.cpu.pc()
+        );
+        ptr
     }
 
     /// Hand out `bytes` of guest memory below `limit`, reusing a freed block

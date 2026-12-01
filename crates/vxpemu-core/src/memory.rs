@@ -68,11 +68,14 @@ pub struct Memory {
     /// to survive guest writes.
     #[serde(default)]
     protected: Vec<(u32, u32)>,
-    /// Debug aid: `VXP_WATCH=<hex>` logs the writes that touch that word
-    /// (and the report budget left), which is how a slot that the guest
-    /// wrote and later read back as zero gets traced to its clobberer.
+    /// Debug aid: `VXP_WATCH=<hex>[-<hex>]` logs the writes that overlap that
+    /// range (with a bounded report budget), which is how a slot that the
+    /// guest wrote and later read back as zero gets traced to its clobberer.
+    /// A single address watches the word at it.
     #[serde(default)]
     watch: Option<(u32, u32)>,
+    #[serde(skip)]
+    watch_left: std::cell::Cell<u32>,
     /// Debug aid: `VXP_WATCH_R=<hex>[-<hex>]` logs the reads that overlap
     /// that range. Paired with `pc_hint` it answers "which code decided
     /// this value was garbage?".
@@ -80,6 +83,10 @@ pub struct Memory {
     watch_read: Option<(u32, u32)>,
     #[serde(skip)]
     watch_read_left: std::cell::Cell<u32>,
+    /// Set when a watch report fires so the emulator can append the call
+    /// chain that led to the write; cleared by `take_watch_flag`.
+    #[serde(skip)]
+    watch_flag: std::cell::Cell<bool>,
     /// Guest PC of the instruction being executed, published by the
     /// emulator so the watch reports can name the culprit.
     #[serde(skip)]
@@ -89,14 +96,16 @@ pub struct Memory {
 impl Memory {
     /// Allocate RAM covering `RAM_BASE + size`.
     pub fn new(size: usize) -> Self {
-        let watch = std::env::var("VXP_WATCH").ok().and_then(parse_word);
+        let watch = std::env::var("VXP_WATCH").ok().and_then(parse_range);
         let watch_read = std::env::var("VXP_WATCH_R").ok().and_then(parse_range);
         Self {
             buf: vec![0; RAM_BASE as usize + size],
             protected: Vec::new(),
-            watch: watch.map(|addr| (addr, 32)),
+            watch,
+            watch_left: std::cell::Cell::new(32),
             watch_read,
             watch_read_left: std::cell::Cell::new(32),
+            watch_flag: std::cell::Cell::new(false),
             pc_hint: 0,
         }
     }
@@ -107,29 +116,47 @@ impl Memory {
         self.watch.is_some() || self.watch_read.is_some()
     }
 
-    /// Report a write that overlaps the watched word.
+    /// Report a write that overlaps the watched range.
     fn trace_write(&mut self, addr: u32, size: u32, bytes: &[u8]) {
-        let Some((target, left)) = self.watch else {
+        let Some((lo, hi)) = self.watch else {
             return;
         };
-        if left == 0 || addr > target || addr.saturating_add(size) <= target {
+        let left = self.watch_left.get();
+        if left == 0 || addr >= hi || addr.saturating_add(size) <= lo {
             return;
         }
+        // The word the caller cares about is the watched base, so show its
+        // previous value even when the write starts elsewhere in the range.
+        let word_addr = if addr <= lo && lo + 4 <= addr.saturating_add(size) {
+            lo
+        } else {
+            addr
+        };
+        let index = word_addr as usize;
+        let old = u32::from_le_bytes([
+            self.buf[index],
+            self.buf[index + 1],
+            self.buf[index + 2],
+            self.buf[index + 3],
+        ]);
         // Bulk copies are reported too — a whole-block copy is exactly how
         // a relocated data image clobbers a header — but the byte dump is
         // clipped so the log stays readable.
         let shown = &bytes[..bytes.len().min(8)];
-        let old = u32::from_le_bytes([
-            self.buf[target as usize],
-            self.buf[target as usize + 1],
-            self.buf[target as usize + 2],
-            self.buf[target as usize + 3],
-        ]);
         log::warn!(
-            "watch {target:#010x}: {old:#010x} <- write at {addr:#010x} len={size} {shown:02x?} pc={:#010x}",
+            "watch {lo:#010x}..{hi:#010x}: [{word_addr:#010x}] was {old:#010x} <- write at {addr:#010x} len={size} {shown:02x?} pc={:#010x}",
             self.pc_hint
         );
-        self.watch = Some((target, left - 1));
+        self.watch_flag.set(true);
+        self.watch_left.set(left - 1);
+    }
+
+    /// Consume the "a watch fired" flag so the emulator can attach its call
+    /// chain to the report without the memory itself knowing about the CPU.
+    pub fn take_watch_flag(&self) -> bool {
+        let fired = self.watch_flag.get();
+        self.watch_flag.set(false);
+        fired
     }
 
     /// Report a read that overlaps the watched range.
