@@ -149,6 +149,7 @@ const DRAWS_TO_SCREEN: &[&str] = &[
     "vm_dd_line",
     "vm_graphic_drawrect",
     "vm_graphic_fill_ellipse_ex",
+    "vm_graphic_fill_ellipse",
     "vm_graphic_draw_image_from_memory",
     "vm_graphic_draw_gif",
     "vm_graphic_draw_image",
@@ -4428,6 +4429,56 @@ impl VxpMachine {
                     for yy in y..y.saturating_add(h).min(usize::from(layer.h)) {
                         for xx in x..x.saturating_add(w).min(usize::from(layer.w)) {
                             layer.buffer[yy * usize::from(layer.w) + xx] = color;
+                        }
+                    }
+                }
+                self.cpu.regs[0] = 0; // VM_GDI_SUCCEED
+                self.cpu.set_pc(self.cpu.regs[14]);
+                return ApiDispatch::Continue;
+            }
+            // vm_graphic_fill_ellipse(buf, x, y, w, h, line_color,
+            // back_color): the ellipse counterpart of `fill_rect`, with the
+            // same argument layout.
+            "vm_graphic_fill_ellipse" => {
+                let buf = call.r0;
+                let x = call.r1 as i16 as i32;
+                let y = call.r2 as i16 as i32;
+                let w = call.r3 as i16 as i32;
+                let h = self.stack_word(0).unwrap_or(0) as i16 as i32;
+                let color = self.stack_word(1).unwrap_or(0) as u16;
+                if buf == 0 {
+                    if let Some(layer) = self.layers.get_mut(self.active_layer) {
+                        CanvasMut {
+                            buffer: &mut layer.buffer,
+                            width: layer.w,
+                            height: layer.h,
+                        }
+                        .ellipse(x, y, w, h, color);
+                    }
+                } else {
+                    // A guest-owned RGB565 canvas, addressed with the same
+                    // stride `vm_graphic_fill_rect` uses.
+                    let (lw, lh) = self
+                        .layers
+                        .get(self.active_layer)
+                        .map(|l| (usize::from(l.w), usize::from(l.h)))
+                        .unwrap_or((240, 320));
+                    let (cx, cy) = (x as f32 + w as f32 / 2.0, y as f32 + h as f32 / 2.0);
+                    let (rx, ry) = (w as f32 / 2.0, h as f32 / 2.0);
+                    if w > 0 && h > 0 {
+                        for py in y.max(0)..(y + h).min(lh as i32) {
+                            let dy = (py as f32 + 0.5 - cy) / ry;
+                            let span = 1.0 - dy * dy;
+                            if span < 0.0 {
+                                continue;
+                            }
+                            let half = rx * span.sqrt();
+                            let left = ((cx - half).round() as i32).max(x).max(0);
+                            let right = ((cx + half).round() as i32).min(x + w).min(lw as i32);
+                            for px in left..right {
+                                let offset = ((py as usize) * lw + px as usize) * 2;
+                                let _ = self.memory.write16(buf + offset as u32, color);
+                            }
                         }
                     }
                 }

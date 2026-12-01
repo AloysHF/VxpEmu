@@ -1230,7 +1230,15 @@ impl Cpu {
                 0 | 1 => {
                     let rd = low_dest | if high_dest { 8 } else { 0 };
                     let rm = ((bits >> 3) & 0xF) as usize;
-                    let a = self.regs[rd];
+                    // Reading R15 yields the instruction address + 4, both as
+                    // an operand and as the base of `ADD PC, Rm`. Jump tables
+                    // are indexed relative to that, so using the raw PC lands
+                    // two bytes into the first case.
+                    let a = if rd == 15 {
+                        pc.wrapping_add(4)
+                    } else {
+                        self.regs[rd]
+                    };
                     let b = if rm == 15 {
                         // Thumb high-register ADD/CMP reads PC as
                         // instruction address + 4 (no word alignment).
@@ -1247,6 +1255,13 @@ impl Cpu {
                         let carry = (a as u64 + b as u64) > u64::from(u32::MAX);
                         self.set_add_flags(a, b, result, carry);
                         self.regs[rd] = result;
+                        if rd == 15 {
+                            // `ADD PC, Rm` is a branch, which is how Thumb
+                            // compilers emit a PC-relative jump table entry;
+                            // writing R15 and falling through would run the
+                            // data table as instructions instead.
+                            return Ok(result | 1);
+                        }
                     } else {
                         self.set_sub_flags(a, b, result);
                     }
