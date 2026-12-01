@@ -132,14 +132,23 @@ impl Cpu {
             Ok(v) => v,
             Err(fault) => return StepOutcome::Fault(fault),
         };
-        // Environment-gated execution trace (VXP_TRACE per the project
-        // debugging convention); the frontend enables info logging.
-        log::info!(
-            "pc={:#010x} instr={:#010x} r0={:#010x} r1={:#010x} sp={:#010x}",
+        // Per-instruction trace. This sits on the `trace` level so that
+        // `RUST_LOG=info` keeps the API call log readable; reach for
+        // `RUST_LOG=trace` when an instruction-level dump is needed.
+        log::trace!(
+            "pc={:#010x} instr={:#010x} r0={:#010x} r1={:#010x} r2={:#010x} r3={:#010x} \
+             r4={:#010x} r5={:#010x} r6={:#010x} r7={:#010x} r9={:#010x} sp={:#010x}",
             self.pc(),
             instruction,
             self.regs[0],
             self.regs[1],
+            self.regs[2],
+            self.regs[3],
+            self.regs[4],
+            self.regs[5],
+            self.regs[6],
+            self.regs[7],
+            self.regs[9],
             self.regs[13]
         );
         // Cond 0xF is the unconditional (BLX immediate) class, not a
@@ -1016,14 +1025,20 @@ impl Cpu {
             Ok(value) => value,
             Err(fault) => return StepOutcome::Fault(fault),
         };
-        log::info!(
-            "pc={:#010x} thumb={:#06x} r0={:#010x} r1={:#010x} r2={:#010x} r3={:#010x} sp={:#010x}",
+        log::trace!(
+            "pc={:#010x} thumb={:#06x} r0={:#010x} r1={:#010x} r2={:#010x} r3={:#010x} \
+             r4={:#010x} r5={:#010x} r6={:#010x} r7={:#010x} r9={:#010x} sp={:#010x}",
             self.pc(),
             bits,
             self.regs[0],
             self.regs[1],
             self.regs[2],
             self.regs[3],
+            self.regs[4],
+            self.regs[5],
+            self.regs[6],
+            self.regs[7],
+            self.regs[9],
             self.regs[13]
         );
         match self.execute_thumb(bits, mem) {

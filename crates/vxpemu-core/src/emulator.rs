@@ -18,7 +18,15 @@ use crate::vfs::Vfs;
 pub const FRAME_RATE: u32 = 30;
 /// Guest instructions per frame budget; a stuck title stops on the halt
 /// reason instead of hanging the frontend.
-pub const INSTRUCTIONS_PER_FRAME: u64 = 200_000;
+pub const INSTRUCTIONS_PER_FRAME: u64 = 2_000_000;
+/// Retired instructions worth one millisecond of guest time. Tuned so that a
+/// guest which uses its whole frame budget advances [`FRAME_RATE`]-pace
+/// (200 000 instructions ≈ 33 ms of guest time).
+pub const INSTRUCTIONS_PER_TICK: u64 = 6_000;
+/// Layer buffers the platform can hand out, primary canvas included. The
+/// reference firmware fails `vm_graphic_create_layer` once they are all in
+/// use, and titles rely on that answer instead of releasing their layers.
+pub const MAX_LAYERS: usize = 4;
 /// Stack region reserved at the top of RAM (matches the firmware-scale
 /// 128 KiB the reference runtime uses).
 pub const STACK_SIZE: u32 = 128 * 1024;
@@ -59,6 +67,16 @@ pub const VRE_BOOT_BLOCK_SIZE: u32 = 0x80;
 
 /// Heap reserved between the data segment and the stack.
 pub const HEAP_SIZE: u32 = 256 * 1024;
+
+/// Smallest RAM profile the machine presents, in KiB.
+///
+/// The tag block declares the *minimum* the package was built for, and later
+/// MRE handsets shipped with far more; several repacked titles size their
+/// decode buffers from what `vm_malloc` will give them and simply fail on a
+/// minimum-sized heap. Presenting a modern handset profile keeps those
+/// titles inside their own allocation budget without inventing memory the
+/// guest never asks for.
+const MIN_RAM_KB: u32 = 4096;
 
 /// Extra RAM above the reported stack top. The tag value is the
 /// application's minimum requirement, not the whole physical RAM; real
@@ -115,6 +133,11 @@ const DRAWS_TO_SCREEN: &[&str] = &[
     "vm_graphic_blt_ex",
     "vm_dd_blt",
     "vm_dd_fillrect",
+    "vm_dd_line",
+    "vm_graphic_drawrect",
+    "vm_graphic_fill_ellipse_ex",
+    "vm_graphic_draw_image_from_memory",
+    "vm_graphic_draw_gif",
     "vm_graphic_draw_image",
     "vm_graphic_draw_image_ex",
 ];
@@ -384,6 +407,40 @@ impl CanvasMut<'_> {
             }
         }
     }
+
+    /// Filled ellipse inscribed in the `(x, y, w, h)` box.
+    ///
+    /// Row spans are derived from the ellipse equation with the centre at
+    /// half-integer coordinates, so a 1×1 box paints exactly one pixel and
+    /// even-sized boxes stay symmetric — the ball and asteroid sprites the
+    /// titles draw through `vm_graphic_fill_ellipse*`.
+    fn ellipse(&mut self, x: i32, y: i32, w: i32, h: i32, color: u16) {
+        if w <= 0 || h <= 0 {
+            return;
+        }
+        let (cx, cy) = (x as f32 + w as f32 / 2.0, y as f32 + h as f32 / 2.0);
+        let (rx, ry) = (w as f32 / 2.0, h as f32 / 2.0);
+        let x0 = x.max(0);
+        let y0 = y.max(0);
+        let x1 = (x + w).min(i32::from(self.width));
+        let y1 = (y + h).min(i32::from(self.height));
+        for py in y0..y1 {
+            let dy = (py as f32 + 0.5 - cy) / ry;
+            let span = 1.0 - dy * dy;
+            if span < 0.0 {
+                continue;
+            }
+            let half = rx * span.sqrt();
+            let left = (cx - half).round() as i32;
+            let right = (cx + half).round() as i32;
+            for px in left.max(x0)..right.min(x1) {
+                let index = py as usize * usize::from(self.width) + px as usize;
+                if let Some(slot) = self.buffer.get_mut(index) {
+                    *slot = color;
+                }
+            }
+        }
+    }
 }
 
 /// Height of the embedded unifont glyph cell, in pixels.
@@ -507,6 +564,12 @@ pub struct VxpMachine {
     keyboard_handler: Option<u32>,
     /// Registered pen/touch handler (guest code address), if any.
     pen_handler: Option<u32>,
+    /// Registered accelerometer/tilt notification handler, if any. No sensor
+    /// samples are produced on this host, so the slot only records what the
+    /// guest asked to be called.
+    sensor_handler: Option<u32>,
+    /// Next daemon-service handle handed out by `vm_create_service`.
+    next_service_id: u32,
     /// Guest timers, keyed by a stable handle.
     timers: Vec<GuestTimer>,
     /// Next timer handle. Handles are never reused so a stale `delete` on an
@@ -558,6 +621,12 @@ pub struct VxpMachine {
     create_sent: bool,
     /// Whether the initial VM_MSG_PAINT has been dispatched.
     initial_paint_sent: bool,
+    /// Whether the callback currently running is the VM_MSG_PAINT handler.
+    paint_active: bool,
+    /// Set when the paint handler presented its frame through
+    /// `vm_graphic_flush_buffer`; the next frame then gets another
+    /// VM_MSG_PAINT, which is how the VRE paint-loop titles animate.
+    paint_requested: bool,
     /// Keys held at the end of the previous frame, for change detection.
     last_held: std::collections::BTreeSet<VxpKey>,
     /// Key transitions waiting for the current guest callback to finish.
@@ -565,6 +634,12 @@ pub struct VxpMachine {
     /// Scripted key schedule: (frame, key) pairs injected as key events.
     press_schedule: Vec<(u32, VxpKey)>,
     frames: u64,
+    /// Multiply-with-addend state behind `srand`/`rand`.
+    rand_state: u32,
+    /// Instructions retired since reset. `vm_get_tick_count` derives its
+    /// value from this so that a busy-wait loop sees time advance while it
+    /// spins, like the reference firmware's millisecond counter does.
+    instructions: u64,
     halt: Option<HaltReason>,
     /// Guest metadata captured at load, for frontend display.
     pub boot_info: BootInfo,
@@ -654,8 +729,8 @@ impl VxpMachine {
             .tags
             .as_ref()
             .and_then(|t| t.ram_kb())
-            .map(|kb| kb.max(1024) * 1024)
-            .unwrap_or(1024 * 1024);
+            .map(|kb| kb.max(MIN_RAM_KB) * 1024)
+            .unwrap_or(MIN_RAM_KB * 1024);
         let mut memory = Memory::new(ram_size as usize + 2 * STACK_SCRATCH as usize);
 
         // Two image layouts:
@@ -751,8 +826,14 @@ impl VxpMachine {
             Some(layout) => data_base + layout.rw_size,
             None => data_base,
         };
-        let heap_limit = heap_base + HEAP_SIZE;
+        // The whole area between the writable image and the platform scratch
+        // block is heap; publishing only a fixed 256 KiB slice made titles
+        // that size their decode buffer from the reported limit fail with a
+        // short allocation while most of RAM sat unused. The value reported
+        // here is the same ceiling the allocator enforces.
         let stack_top = RAM_BASE + ram_size + STACK_SCRATCH;
+        let scratch_base = stack_top.saturating_sub(STACK_SIZE + API_SCRATCH_SIZE);
+        let heap_limit = scratch_base.max(heap_base);
         cpu.regs[9] = data_base;
         cpu.regs[0] = API_BASE; // vm_get_sym_entry slot
         cpu.regs[1] = 0;
@@ -854,12 +935,18 @@ impl VxpMachine {
             sysevt_handler: None,
             keyboard_handler: None,
             pen_handler: None,
+            sensor_handler: None,
+            next_service_id: 0,
             create_sent: false,
             initial_paint_sent: false,
+            paint_active: false,
+            paint_requested: false,
             last_held: Default::default(),
             pending_keys: Vec::new(),
             press_schedule: Vec::new(),
             frames: 0,
+            rand_state: 1,
+            instructions: 0,
             halt: None,
             boot_info,
         })
@@ -937,10 +1024,18 @@ impl VxpMachine {
             if !self.create_sent {
                 queue.push_back(GuestEvent::Sys(vm_msg::CREATE, 0));
             }
-            if !self.initial_paint_sent {
+            // A title that presented its frame from inside the paint handler
+            // asked for the next one; the reference firmware repaints as soon
+            // as the window is dirty again, and the VRE paint-loop titles do
+            // all of their drawing there. Titles that present from a timer or
+            // a key handler never set the flag, so they keep the single
+            // initial paint they expect instead of being asked to redraw on
+            // top of their own frame every 33 ms.
+            if !self.initial_paint_sent || self.paint_requested {
                 queue.push_back(GuestEvent::Sys(vm_msg::PAINT, 0));
             }
         }
+        self.paint_requested = false;
         queue.extend(
             self.pending_keys
                 .drain(..)
@@ -999,6 +1094,8 @@ impl VxpMachine {
         let mut budget = INSTRUCTIONS_PER_FRAME;
         while budget > 0 {
             if self.cpu.pc() == IDLE_ADDR {
+                // Whatever callback was running has returned to the marker.
+                self.paint_active = false;
                 let Some(event) = queue.pop_front() else {
                     // Idle with nothing left to deliver: the guest is
                     // waiting for the next frame.
@@ -1012,6 +1109,7 @@ impl VxpMachine {
                         };
                         self.create_sent |= msg == vm_msg::CREATE;
                         self.initial_paint_sent |= msg == vm_msg::PAINT;
+                        self.paint_active = msg == vm_msg::PAINT;
                         self.cpu.regs[0] = msg;
                         self.cpu.regs[1] = param;
                         self.cpu.set_pc(handler);
@@ -1045,6 +1143,7 @@ impl VxpMachine {
                     // never returns to the idle marker would otherwise spin
                     // inside a single frame forever.
                     budget = budget.saturating_sub(1);
+                    self.instructions = self.instructions.saturating_add(1);
                 }
                 StepOutcome::Idle => {}
                 StepOutcome::Unimplemented {
@@ -1139,6 +1238,26 @@ impl VxpMachine {
     /// Low bound of the stack region (stack grows down from the top of RAM).
     fn stack_base(&self) -> u32 {
         self.boot_info.stack_top.saturating_sub(STACK_SIZE)
+    }
+
+    /// Millisecond counter the guest reads through `vm_get_tick_count`.
+    ///
+    /// A large part of the corpus implements its delays and animation pacing
+    /// as `while (vm_get_tick_count() - t0 < n) ;`. When the counter only
+    /// moved once per host frame those loops never terminated: the guest
+    /// burned the whole per-frame instruction budget polling, so nothing was
+    /// ever drawn. Deriving the value from retired instructions makes the
+    /// counter advance while the guest spins, and the frame term keeps it
+    /// moving when the guest is idle.
+    ///
+    /// One frame is worth [`INSTRUCTIONS_PER_FRAME`] instructions or
+    /// 33 milliseconds; the two scales are tied together by
+    /// [`INSTRUCTIONS_PER_TICK`] so both terms advance at the same rate when
+    /// the guest uses its whole budget.
+    fn guest_ticks(&mut self) -> u32 {
+        let from_instructions = self.instructions / INSTRUCTIONS_PER_TICK;
+        let from_frames = self.frames * 33;
+        from_instructions.max(from_frames) as u32
     }
 
     /// Read back every guest-owned canvas and compose the layers onto the
@@ -1453,6 +1572,46 @@ impl VxpMachine {
         }
     }
 
+    /// Append a layer, reserving an RGB565 canvas in guest RAM so the guest
+    /// can draw into it through the buffer getters.
+    ///
+    /// Returns the new handle, which is always its index in `layers`; titles
+    /// that create a back buffer, a sprite layer and an overlay in sequence
+    /// need as many layers as they ask for.
+    fn add_layer(&mut self, x: i16, y: i16, w: u16, h: u16, transparent: u32) -> u32 {
+        if w == 0 || h == 0 {
+            return u32::MAX;
+        }
+        // The firmware keeps a small fixed pool of layer buffers and fails
+        // the request once they are in use. Growing the list without bound
+        // instead let a title that allocates a layer per scene — and never
+        // releases it, because it expects the failure — pile up empty
+        // full-screen layers; the newest one was composited last and painted
+        // over the real frame with black. Reporting the failure is what the
+        // title is written against.
+        if self.layers.len() >= MAX_LAYERS {
+            return u32::MAX;
+        }
+        let bytes = u32::from(w) * u32::from(h) * 2;
+        let guest_buf = self.alloc_guest_canvas(bytes);
+        let handle = self.layers.len() as u32;
+        self.layers.push(Layer {
+            x,
+            y,
+            w,
+            h,
+            buffer: vec![0; usize::from(w) * usize::from(h)],
+            transparent_color: transparent,
+            guest_buf,
+            guest_buf_used: false,
+            alpha: 0xFF,
+        });
+        if handle == 0 {
+            self.active_layer = 0;
+        }
+        handle
+    }
+
     /// Hand the primary canvas pointer to the guest, marking it for read-back.
     ///
     /// Only the buffer getters call this: once a title holds the pointer it
@@ -1481,40 +1640,9 @@ impl VxpMachine {
     /// read the buffer directly see pixels) and the `frame_prop` header that
     /// `vm_graphic_get_img_property` returns.
     fn load_guest_image_sized(&mut self, addr: u32, len: u32) -> u32 {
-        let mut available = self.memory.bytes_available(addr).min(MAX_GUEST_IMAGE_BYTES);
-        if len > 0 {
-            available = available.min(len as usize);
-        }
-        if available < 8 {
-            return 0;
-        }
-        let mut data = vec![0u8; available];
-        self.memory.read_bytes(addr, &mut data);
-        log::debug!(
-            "load_image: addr={addr:#x} len={available} head={:02x?}",
-            &data[..data.len().min(16)]
-        );
-        let Ok(decoded) = image::load_from_memory(&data) else {
-            log::debug!("load_image: undecodable stream at {addr:#x} ({available} bytes)");
+        let Some((width, height, pixels)) = self.decode_guest_image(addr, len) else {
             return 0;
         };
-        let rgba = decoded.to_rgba8();
-        let (width, height) = rgba.dimensions();
-        if width == 0 || height == 0 || width > 4096 || height > 4096 {
-            return 0;
-        }
-        let mut pixels = vec![0u16; (width * height) as usize];
-        for (index, px) in rgba.pixels().enumerate() {
-            let [r, g, b, a] = px.0;
-            // Transparent pixels stay colour-keyed to the layer's transparent
-            // colour; opaque ones convert to RGB565.
-            pixels[index] = if a < 0x40 {
-                TRANSPARENT_KEY
-            } else {
-                rgb565(r, g, b)
-            };
-        }
-
         let mut pixel_bytes = Vec::with_capacity(pixels.len() * 2);
         for pixel in &pixels {
             pixel_bytes.extend_from_slice(&pixel.to_le_bytes());
@@ -1544,6 +1672,93 @@ impl VxpMachine {
             decoded: true,
         });
         canvas
+    }
+
+    /// Decode an image stream from guest memory into RGB565 pixels.
+    ///
+    /// Transparent pixels keep the shared colour key so a later blit can key
+    /// them out. Returns `None` when the bytes are not a container the
+    /// decoders recognise, or when the declared size is implausible.
+    fn decode_guest_image(&self, addr: u32, len: u32) -> Option<(u32, u32, Vec<u16>)> {
+        if addr == 0 {
+            return None;
+        }
+        let mut available = self.memory.bytes_available(addr).min(MAX_GUEST_IMAGE_BYTES);
+        if len > 0 {
+            available = available.min(len as usize);
+        }
+        if available < 8 {
+            return None;
+        }
+        let mut data = vec![0u8; available];
+        self.memory.read_bytes(addr, &mut data);
+        log::debug!(
+            "load_image: addr={addr:#x} len={available} head={:02x?}",
+            &data[..data.len().min(16)]
+        );
+        let Ok(decoded) = image::load_from_memory(&data) else {
+            log::debug!("load_image: undecodable stream at {addr:#x} ({available} bytes)");
+            return None;
+        };
+        let rgba = decoded.to_rgba8();
+        let (width, height) = rgba.dimensions();
+        if width == 0 || height == 0 || width > 4096 || height > 4096 {
+            return None;
+        }
+        let mut pixels = vec![0u16; (width * height) as usize];
+        for (index, px) in rgba.pixels().enumerate() {
+            let [r, g, b, a] = px.0;
+            // Transparent pixels stay colour-keyed to the layer's transparent
+            // colour; opaque ones convert to RGB565.
+            pixels[index] = if a < 0x40 {
+                TRANSPARENT_KEY
+            } else {
+                rgb565(r, g, b)
+            };
+        }
+        Some((width, height, pixels))
+    }
+
+    /// Decode an image stream and composite it onto a layer at `(x, y)`.
+    ///
+    /// This is what `vm_graphic_draw_image_from_memory` and
+    /// `vm_graphic_draw_gif` do: the guest keeps the encoded bytes and asks
+    /// the platform to paint them, so no canvas handle is involved.
+    /// Colour-keyed pixels are skipped, which is why sprites arrive with
+    /// transparent corners.
+    fn draw_image_bytes(&mut self, handle: u32, x: i32, y: i32, addr: u32, len: u32) -> bool {
+        let Some((width, height, pixels)) = self.decode_guest_image(addr, len) else {
+            return false;
+        };
+        let index = if (handle as i32) < 0 || self.layers.get(handle as usize).is_none() {
+            self.active_layer
+        } else {
+            handle as usize
+        };
+        if self.layers.get(index).is_none() {
+            self.ensure_primary_canvas();
+        }
+        let Some(layer) = self.layers.get_mut(index) else {
+            return false;
+        };
+        for row in 0..height as i32 {
+            let py = y + row;
+            if py < 0 || py >= i32::from(layer.h) {
+                continue;
+            }
+            for col in 0..width as i32 {
+                let px = x + col;
+                if px < 0 || px >= i32::from(layer.w) {
+                    continue;
+                }
+                let value = pixels[(row as u32 * width + col as u32) as usize];
+                if value == TRANSPARENT_KEY {
+                    continue;
+                }
+                layer.buffer[py as usize * usize::from(layer.w) + px as usize] = value;
+            }
+        }
+        true
     }
 
     /// Reserve guest RAM for `header` bytes of metadata followed by `body`,
@@ -1691,6 +1906,63 @@ impl VxpMachine {
             Some((head, i32::from(layer.w), i32::from(layer.h)))
         });
         extent
+    }
+
+    /// Paint a line of `color` on a guest buffer.
+    ///
+    /// `vm_dd_line` addresses its target the same way `vm_dd_fillrect` does:
+    /// a guest canvas pointer, where null means the active layer.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_legacy_line(&mut self, buffer: u32, x1: i32, y1: i32, x2: i32, y2: i32, color: u16) {
+        if buffer == 0 {
+            self.ensure_primary_canvas();
+            if let Some(layer) = self.layers.get_mut(self.active_layer) {
+                CanvasMut {
+                    buffer: &mut layer.buffer,
+                    width: layer.w,
+                    height: layer.h,
+                }
+                .line(x1, y1, x2, y2, color);
+            }
+            return;
+        }
+        let (ptr, surf_w, surf_h) = match self.surface_extent(buffer) {
+            Some(extent) => extent,
+            None => (
+                buffer,
+                i32::from(self.screen.width()),
+                i32::from(self.screen.height()),
+            ),
+        };
+        if ptr == 0 {
+            return;
+        }
+        // Bresenham over the surface, writing each pixel through to guest RAM
+        // so the guest's own buffer holds the result.
+        let dx = (x2 - x1).abs();
+        let dy = -(y2 - y1).abs();
+        let sx = if x1 < x2 { 1 } else { -1 };
+        let sy = if y1 < y2 { 1 } else { -1 };
+        let (mut px, mut py, mut err) = (x1, y1, dx + dy);
+        loop {
+            if px >= 0 && py >= 0 && px < surf_w && py < surf_h {
+                let addr =
+                    (ptr as i64 + i64::from(py) * i64::from(surf_w) * 2 + i64::from(px) * 2) as u32;
+                let _ = self.memory.write16(addr, color);
+            }
+            if px == x2 && py == y2 {
+                break;
+            }
+            let doubled = err * 2;
+            if doubled >= dy {
+                err += dy;
+                px += sx;
+            }
+            if doubled <= dx {
+                err += dx;
+                py += sy;
+            }
+        }
     }
 
     /// Paint a rectangle of `color` on a guest buffer.
@@ -2213,14 +2485,16 @@ impl VxpMachine {
             }
             // Heap family: bump allocator over the boot heap region.
             // vm_malloc(VMINT size) / vm_calloc(VMINT size) -> ptr or 0.
+            // The request is satisfied in full or rejected: handing back a
+            // smaller block than asked for would let the guest write past
+            // the end of it.
             "vm_global_malloc" | "vm_malloc" | "vm_calloc" => {
-                let size = call.r0.min(HEAP_SIZE);
-                let limit = self.stack_base();
+                let size = call.r0;
+                let limit = self.api_scratch();
                 let ptr = self.guest_alloc(size, limit);
                 if name == "vm_calloc" && ptr != 0 {
-                    for i in 0..size {
-                        let _ = self.memory.write8(ptr + i, 0);
-                    }
+                    let zeros = vec![0u8; size as usize];
+                    let _ = self.memory.write_bytes(ptr, &zeros);
                 }
                 self.cpu.regs[0] = ptr;
                 self.cpu.set_pc(self.cpu.regs[14]);
@@ -2238,22 +2512,21 @@ impl VxpMachine {
             // vm_realloc(VMVOID ptr, VMINT size): bump semantics copy the
             // old block forward when growing.
             "vm_realloc" => {
-                let size = call.r1.min(HEAP_SIZE);
+                let size = call.r1;
                 let old_ptr = call.r0;
-                let ptr = if self.heap_cursor + size <= self.stack_base() {
+                let limit = self.api_scratch();
+                let ptr = if self.heap_cursor + size <= limit {
                     let p = self.heap_cursor;
                     self.heap_cursor += (size + 3) & !3;
+                    let mut bytes = vec![0u8; size as usize];
                     if old_ptr != 0 {
-                        for i in 0..size {
-                            if let Ok(b) = self.memory.read8(old_ptr + i) {
-                                let _ = self.memory.write8(p + i, b);
+                        for (offset, slot) in bytes.iter_mut().enumerate() {
+                            if let Ok(b) = self.memory.read8(old_ptr + offset as u32) {
+                                *slot = b;
                             }
                         }
-                    } else {
-                        for i in 0..size {
-                            let _ = self.memory.write8(p + i, 0);
-                        }
                     }
+                    let _ = self.memory.write_bytes(p, &bytes);
                     p
                 } else {
                     0
@@ -2476,47 +2749,23 @@ impl VxpMachine {
             // vm_graphic_create_layer(VMINT x, VMINT y, VMINT w, VMINT h,
             // VMINT trans_color) -> layer handle (0 = primary screen
             // canvas, 1 = secondary buffer, -1 = full).
-            "vm_graphic_create_layer" => {
+            "vm_graphic_create_layer" | "vm_graphic_create_layer_ex" => {
                 let (x, y) = (call.r0 as i16, call.r1 as i16);
                 let (w, h) = (call.r2 as u16, call.r3 as u16);
+                // The `_ex` variant carries the same geometry in the first
+                // four arguments and adds the transparent colour further
+                // down the stack; the plain call puts it at stack word 0.
                 let tc = self.stack_word(0).unwrap_or(u32::MAX);
-                let bytes = usize::from(w) * usize::from(h) * 2;
-                // Reserve an RGB565 canvas in guest RAM so the guest can
-                // draw straight into the layer through get_layer_buffer.
-                let guest_buf = self.alloc_guest_canvas(bytes as u32);
-                let handle = match self.layers.len() {
-                    0 => {
-                        self.layers.push(Layer {
-                            x,
-                            y,
-                            w,
-                            h,
-                            buffer: vec![0; usize::from(w) * usize::from(h)],
-                            transparent_color: tc,
-                            guest_buf,
-                            guest_buf_used: false,
-                            alpha: 0xFF,
-                        });
-                        self.active_layer = 0;
-                        0
-                    }
-                    1 => {
-                        self.layers.push(Layer {
-                            x,
-                            y,
-                            w,
-                            h,
-                            buffer: vec![0; usize::from(w) * usize::from(h)],
-                            transparent_color: tc,
-                            guest_buf,
-                            guest_buf_used: false,
-                            alpha: 0xFF,
-                        });
-                        self.layers.len() as u32 - 1
-                    }
-                    _ => u32::MAX,
-                };
+                let handle = self.add_layer(x, y, w, h, tc);
                 self.cpu.regs[0] = handle;
+                self.cpu.set_pc(self.cpu.regs[14]);
+                return ApiDispatch::Continue;
+            }
+            // vm_graphic_get_blt_layer_count() -> layers available to the
+            // blitter. Titles use it to decide whether a separate back buffer
+            // is affordable before creating one.
+            "vm_graphic_get_blt_layer_count" => {
+                self.cpu.regs[0] = self.layers.len() as u32;
                 self.cpu.set_pc(self.cpu.regs[14]);
                 return ApiDispatch::Continue;
             }
@@ -2541,6 +2790,11 @@ impl VxpMachine {
             // framebuffer copy on every call, and titles call it per
             // primitive.
             "vm_graphic_flush_buffer" | "vm_graphic_flush_screen" => {
+                // Presenting from inside the paint handler is how the VRE
+                // paint-loop titles ask for the next frame.
+                if self.paint_active {
+                    self.paint_requested = true;
+                }
                 self.cpu.regs[0] = 0;
                 self.cpu.set_pc(self.cpu.regs[14]);
                 return ApiDispatch::Continue;
@@ -2578,6 +2832,81 @@ impl VxpMachine {
                 self.cpu.set_pc(self.cpu.regs[14]);
                 return ApiDispatch::Continue;
             }
+            // ---- VRE 1.x spellings ---------------------------------------
+            // The older SDK exposed the same queries with a `graph_` prefix
+            // and no handle argument; the answers are identical.
+            "vm_graph_get_buffer" => {
+                self.cpu.regs[0] = self.lend_primary_canvas();
+                self.cpu.set_pc(self.cpu.regs[14]);
+                return ApiDispatch::Continue;
+            }
+            "vm_graph_get_screen_width" => {
+                self.cpu.regs[0] = u32::from(self.screen.width());
+                self.cpu.set_pc(self.cpu.regs[14]);
+                return ApiDispatch::Continue;
+            }
+            "vm_graph_get_screen_height" => {
+                self.cpu.regs[0] = u32::from(self.screen.height());
+                self.cpu.set_pc(self.cpu.regs[14]);
+                return ApiDispatch::Continue;
+            }
+            "vm_graph_get_string_width" => {
+                let text = self.read_guest_ucs2_path(call.r0, 256);
+                let mut width: u32 = 0;
+                for ch in text.chars() {
+                    if let Some(glyph) = unifont::get_glyph(ch) {
+                        width += glyph.get_width() as u32;
+                    }
+                }
+                self.cpu.regs[0] = width;
+                self.cpu.set_pc(self.cpu.regs[14]);
+                return ApiDispatch::Continue;
+            }
+            // The VRE clip initialiser takes no arguments and simply restores
+            // the full-screen clip rectangle.
+            "vm_graph_initialize_clip_rect" | "vm_dd_reset_clip_rect" => {
+                self.cpu.regs[0] = 0;
+                self.cpu.set_pc(self.cpu.regs[14]);
+                return ApiDispatch::Continue;
+            }
+            // vm_graph_drawtext(VMINT x, VMINT y, VMWSTR s, VMINT len,
+            // VMINT color): the colour is the fifth argument, so it arrives
+            // on the stack.
+            "vm_graph_drawtext" => {
+                let text = self.read_guest_ucs2_path(call.r2, call.r3.min(1024) as usize);
+                let color = self.stack_word(0).unwrap_or(u32::from(self.global_color)) as u16;
+                self.ensure_primary_canvas();
+                if let Some(layer) = self.layers.get_mut(self.active_layer) {
+                    draw_text_on(
+                        &mut layer.buffer,
+                        layer.w,
+                        layer.h,
+                        &text,
+                        call.r0 as u16,
+                        call.r1 as u16,
+                        color,
+                    );
+                }
+                self.cpu.regs[0] = 0;
+                self.cpu.set_pc(self.cpu.regs[14]);
+                return ApiDispatch::Continue;
+            }
+            // vm_graphic_drawline(x1, y1, x2, y2, color) draws on the active
+            // layer; the colour is the fifth argument.
+            "vm_graphic_drawline" => {
+                let color = self.stack_word(0).unwrap_or(u32::from(self.global_color)) as u16;
+                self.draw_legacy_line(
+                    0,
+                    call.r0 as i16 as i32,
+                    call.r1 as i16 as i32,
+                    call.r2 as i16 as i32,
+                    call.r3 as i16 as i32,
+                    color,
+                );
+                self.cpu.regs[0] = 0;
+                self.cpu.set_pc(self.cpu.regs[14]);
+                return ApiDispatch::Continue;
+            }
             // vm_graphic_get_character_height() -> glyph cell height. The
             // embedded unifont draws on a 16-pixel grid, which is what
             // get_string_height reports as well.
@@ -2597,6 +2926,82 @@ impl VxpMachine {
             // the direct-draw clip rectangle. Every draw path here clamps to
             // the canvas bounds, so accepting the call is enough.
             "vm_dd_initialize_clip_rect" => {
+                self.cpu.regs[0] = 0;
+                self.cpu.set_pc(self.cpu.regs[14]);
+                return ApiDispatch::Continue;
+            }
+            // vm_dd_set_clip(VMINT x, VMINT y, VMINT w, VMINT h): the clip
+            // rectangle of the direct-draw path. Every primitive clamps to
+            // its surface, so the request is accepted rather than tracked.
+            "vm_dd_set_clip" | "vm_dd_reset_clip" => {
+                self.cpu.regs[0] = 0;
+                self.cpu.set_pc(self.cpu.regs[14]);
+                return ApiDispatch::Continue;
+            }
+            // vm_dd_active_layer(VMINT handle) -> the handle now receiving
+            // the direct-draw primitives.
+            "vm_dd_active_layer" => {
+                self.ensure_layer(call.r0);
+                if !self.layers.is_empty() {
+                    self.active_layer = (call.r0 as usize).min(self.layers.len() - 1);
+                }
+                self.cpu.regs[0] = self.active_layer as u32;
+                self.cpu.set_pc(self.cpu.regs[14]);
+                return ApiDispatch::Continue;
+            }
+            // vm_dd_line(VMBYTE* buf, VMINT x1, VMINT y1, VMINT x2, VMINT y2,
+            // VMINT color): two coordinates and the colour arrive on the
+            // stack under the AAPCS. A null buffer means the active layer.
+            "vm_dd_line" => {
+                let (x1, y1) = (call.r1 as i16 as i32, call.r2 as i16 as i32);
+                let (x2, y2) = (
+                    call.r3 as i16 as i32,
+                    self.stack_word(0).unwrap_or(0) as i16 as i32,
+                );
+                let color = self.stack_word(1).unwrap_or(u32::from(self.global_color)) as u16;
+                self.draw_legacy_line(call.r0, x1, y1, x2, y2, color);
+                self.cpu.regs[0] = 0;
+                self.cpu.set_pc(self.cpu.regs[14]);
+                return ApiDispatch::Continue;
+            }
+            // vm_graphic_drawrect(VMINT x, VMINT y, VMINT w, VMINT h,
+            // VMINT color) -> VM_GDI_SUCCEED: filled rectangle on the active
+            // layer, the VRE 1.x replacement for fillrect.
+            "vm_graphic_drawrect" => {
+                let (x, y) = (call.r0 as i16 as i32, call.r1 as i16 as i32);
+                let (w, h) = (call.r2 as i16 as i32, call.r3 as i16 as i32);
+                let color = self.stack_word(0).unwrap_or(u32::from(self.global_color)) as u16;
+                self.ensure_primary_canvas();
+                if let Some(layer) = self.layers.get_mut(self.active_layer) {
+                    CanvasMut {
+                        buffer: &mut layer.buffer,
+                        width: layer.w,
+                        height: layer.h,
+                    }
+                    .fill(x, y, w, h, color);
+                }
+                self.cpu.regs[0] = 0;
+                self.cpu.set_pc(self.cpu.regs[14]);
+                return ApiDispatch::Continue;
+            }
+            // vm_graphic_fill_ellipse_ex(handle, x, y, w, h, color, ...):
+            // a solid ellipse, used for balls, gauges and round buttons.
+            "vm_graphic_fill_ellipse_ex" => {
+                self.ensure_layer(call.r0);
+                let (x, y) = (call.r1 as i16 as i32, call.r2 as i16 as i32);
+                let (w, h) = (
+                    call.r3 as i16 as i32,
+                    self.stack_word(0).unwrap_or(0) as i16 as i32,
+                );
+                let color = self.stack_word(1).unwrap_or(u32::from(self.global_color)) as u16;
+                if let Some(layer) = self.layers.get_mut(self.active_layer) {
+                    CanvasMut {
+                        buffer: &mut layer.buffer,
+                        width: layer.w,
+                        height: layer.h,
+                    }
+                    .ellipse(x, y, w, h, color);
+                }
                 self.cpu.regs[0] = 0;
                 self.cpu.set_pc(self.cpu.regs[14]);
                 return ApiDispatch::Continue;
@@ -2651,6 +3056,11 @@ impl VxpMachine {
                 // (drawtext etc.) paint there so their output survives the
                 // next flush.
                 self.last_flush_buf = Some(call.r0);
+                // Presenting from inside the paint handler asks for the next
+                // frame, exactly like `vm_graphic_flush_buffer`.
+                if self.paint_active {
+                    self.paint_requested = true;
+                }
                 let handle = call.r1 as usize;
                 if let Some(layer) = self.layers.get_mut(handle) {
                     let bytes = usize::from(layer.w) * usize::from(layer.h) * 2;
@@ -2888,6 +3298,90 @@ impl VxpMachine {
                 self.cpu.set_pc(self.cpu.regs[14]);
                 return ApiDispatch::Continue;
             }
+            // vm_set_sensor_numeric_option(type, cb, ...): sampling options for
+            // the sensor the guest already registered. Recorded and accepted;
+            // no samples are produced on this host.
+            "vm_set_sensor_numeric_option" => {
+                log::debug!("sensor option: type={:#x} arg={:#x}", call.r0, call.r1);
+                self.cpu.regs[0] = 0;
+                self.cpu.set_pc(self.cpu.regs[14]);
+                return ApiDispatch::Continue;
+            }
+            // ---- sensor services ------------------------------------
+            // The accelerometer/tilt sensor family. This host has no motion
+            // hardware to read, so a listen request is accepted and the
+            // callback simply never fires; titles that gate their loop on
+            // sensor samples fall back to their key-only path instead of
+            // being stranded on an unimplemented call.
+            "vm_srv_sensor_start_listen" | "vm_srv_sensor_stop_listen" => {
+                log::debug!(
+                    "sensor service: {name}(type={:#x}, arg={:#x})",
+                    call.r0,
+                    call.r1
+                );
+                self.cpu.regs[0] = 0;
+                self.cpu.set_pc(self.cpu.regs[14]);
+                return ApiDispatch::Continue;
+            }
+            // vm_register_sensor_notify(VMINT type, VM_SENSOR_CB cb): the
+            // callback is kept so a future sensor source can deliver to it.
+            "vm_register_sensor_notify" | "vm_unregister_sensor_notify" => {
+                if name == "vm_register_sensor_notify" && call.r1 != 0 {
+                    self.sensor_handler = Some(call.r1);
+                } else {
+                    self.sensor_handler = None;
+                }
+                self.cpu.regs[0] = 0;
+                self.cpu.set_pc(self.cpu.regs[14]);
+                return ApiDispatch::Continue;
+            }
+            // Preinstalled daemon services (IME, phonebook, DRM, ...). The
+            // package manager owns them on a real phone; here the request is
+            // acknowledged with a valid handle so the title keeps its own
+            // bookkeeping and never treats the service as missing.
+            "vm_create_service" => {
+                self.next_service_id += 1;
+                log::debug!(
+                    "service created: id={} ({:#x}/{:#x})",
+                    self.next_service_id,
+                    call.r0,
+                    call.r1
+                );
+                self.cpu.regs[0] = self.next_service_id;
+                self.cpu.set_pc(self.cpu.regs[14]);
+                return ApiDispatch::Continue;
+            }
+            "vm_destroy_service" | "vm_pmng_state" => {
+                self.cpu.regs[0] = 0;
+                self.cpu.set_pc(self.cpu.regs[14]);
+                return ApiDispatch::Continue;
+            }
+            // Application-manager query: no other package is installed in
+            // this machine's package store, which is what the firmware
+            // answers for an unknown name.
+            "vm_appmgr_is_installed" => {
+                self.cpu.regs[0] = 0;
+                self.cpu.set_pc(self.cpu.regs[14]);
+                return ApiDispatch::Continue;
+            }
+            // vm_get_gmobi_ua() -> the runtime's HTTP user-agent string. The
+            // string lives in the platform-owned scratch block, matching the
+            // other calls that hand the guest a borrowed pointer.
+            "vm_get_gmobi_ua" => {
+                let slot = self.next_api_string_slot();
+                let ua = b"VRE/1.0 (VxpEmu)\0";
+                let _ = self.memory.write_bytes(slot, ua);
+                self.cpu.regs[0] = slot;
+                self.cpu.set_pc(self.cpu.regs[14]);
+                return ApiDispatch::Continue;
+            }
+            // vm_http_free_handle(VMINT handle): the request was never
+            // started (no network stack), so there is nothing to release.
+            "vm_http_free_handle" => {
+                self.cpu.regs[0] = 0;
+                self.cpu.set_pc(self.cpu.regs[14]);
+                return ApiDispatch::Continue;
+            }
             "vm_audio_suspend_bg_play"
             | "vm_get_sys_scene"
             | "vm_mul_lang_init"
@@ -3095,8 +3589,23 @@ impl VxpMachine {
                 self.cpu.set_pc(self.cpu.regs[14]);
                 return ApiDispatch::Continue;
             }
-            "srand" | "rand" => {
+            // C `srand`/`rand`. Returning a constant zero made every
+            // `do { v = rand(); } while (v > limit);` retry loop spin until
+            // the frame budget ran out, so these carry a real generator: the
+            // classic glibc LCG, seeded deterministically so captures stay
+            // reproducible.
+            "srand" => {
+                self.rand_state = call.r0;
                 self.cpu.regs[0] = 0;
+                self.cpu.set_pc(self.cpu.regs[14]);
+                return ApiDispatch::Continue;
+            }
+            "rand" => {
+                self.rand_state = self
+                    .rand_state
+                    .wrapping_mul(1_103_515_245)
+                    .wrapping_add(12_345);
+                self.cpu.regs[0] = (self.rand_state >> 16) & 0x7FFF;
                 self.cpu.set_pc(self.cpu.regs[14]);
                 return ApiDispatch::Continue;
             }
@@ -3283,10 +3792,14 @@ impl VxpMachine {
             "vm_get_resource_offset_from_file" => {
                 let file = self.read_guest_path(call.r0, 260);
                 let name = self.read_guest_cstr(call.r1, 260);
-                let offset = self
-                    .resource_lookup_entry(&file, &name)
-                    .map(|entry| entry.offset)
-                    .unwrap_or(0);
+                let entry = self.resource_lookup_entry(&file, &name);
+                log::trace!(
+                    "resource offset: file={:?} name={:?} -> {:?}",
+                    file,
+                    name,
+                    entry
+                );
+                let offset = entry.map(|entry| entry.offset).unwrap_or(0);
                 self.cpu.regs[0] = offset;
                 self.cpu.set_pc(self.cpu.regs[14]);
                 return ApiDispatch::Continue;
@@ -3562,6 +4075,46 @@ impl VxpMachine {
                 self.cpu.set_pc(self.cpu.regs[14]);
                 return ApiDispatch::Continue;
             }
+            // vm_dd_get_frame_number(VMINT_CANVAS canvas) -> frame count, the
+            // direct-draw spelling of vm_graphic_get_frame_number.
+            "vm_dd_get_frame_number" => {
+                self.cpu.regs[0] = if self.image_by_canvas(call.r0).is_some() {
+                    1
+                } else {
+                    0
+                };
+                self.cpu.set_pc(self.cpu.regs[14]);
+                return ApiDispatch::Continue;
+            }
+            // vm_graphic_draw_image_from_memory(VMINT handle, VMINT x,
+            // VMINT y, VMBYTE* img, VMINT img_len) -> VM_GDI_SUCCEED.
+            // Decodes the guest's encoded bytes and paints them at (x, y)
+            // instead of handing back a canvas, which is how the decal and
+            // sprite paths of the MRE 3.x titles work. The length arrives as
+            // the fifth argument.
+            "vm_graphic_draw_image_from_memory" => {
+                let len = self.stack_word(0).unwrap_or(0);
+                let drew = self.draw_image_bytes(
+                    call.r0,
+                    call.r1 as i16 as i32,
+                    call.r2 as i16 as i32,
+                    call.r3,
+                    len,
+                );
+                self.cpu.regs[0] = if drew { 0 } else { u32::MAX };
+                self.cpu.set_pc(self.cpu.regs[14]);
+                return ApiDispatch::Continue;
+            }
+            // vm_graphic_draw_gif(VMBYTE* data, VMINT len) -> VM_GDI_SUCCEED.
+            // The first frame is painted at the top-left of the active layer;
+            // the decode path shares the still-image code, and animation is
+            // driven by the title re-issuing the call.
+            "vm_graphic_draw_gif" => {
+                let drew = self.draw_image_bytes(u32::MAX, 0, 0, call.r0, call.r1);
+                self.cpu.regs[0] = if drew { 0 } else { u32::MAX };
+                self.cpu.set_pc(self.cpu.regs[14]);
+                return ApiDispatch::Continue;
+            }
             // vm_graphic_blt(VMBYTE* dst, VMINT x_dest, VMINT y_dest,
             // VMBYTE* src, VMINT x_src, VMINT y_src, VMINT width,
             // VMINT height, VMINT frame_index).
@@ -3574,6 +4127,19 @@ impl VxpMachine {
                 let (w, h) = (
                     self.stack_word(2).unwrap_or(0),
                     self.stack_word(3).unwrap_or(0),
+                );
+                log::trace!(
+                    "blt: dst={:#x} dx={} dy={} src={:#x} s0={} s1={} s2={} s3={} s4={} s5={}",
+                    call.r0,
+                    call.r1 as i32,
+                    call.r2 as i32,
+                    call.r3,
+                    self.stack_word(0).unwrap_or(0) as i32,
+                    self.stack_word(1).unwrap_or(0) as i32,
+                    self.stack_word(2).unwrap_or(0) as i32,
+                    self.stack_word(3).unwrap_or(0) as i32,
+                    self.stack_word(4).unwrap_or(0) as i32,
+                    self.stack_word(5).unwrap_or(0) as i32
                 );
                 self.guest_blt(
                     call.r0,
@@ -3665,7 +4231,7 @@ impl VxpMachine {
             // Monotonic platform time in milliseconds, paced by the frame
             // clock (30 fps -> 33 ms per frame).
             "vm_get_time" => {
-                self.cpu.regs[0] = (self.frames * 33) as u32;
+                self.cpu.regs[0] = self.guest_ticks();
                 self.cpu.set_pc(self.cpu.regs[14]);
                 return ApiDispatch::Continue;
             }
@@ -4011,7 +4577,7 @@ impl VxpMachine {
                 return ApiDispatch::Continue;
             }
             "vm_get_tick_count" => {
-                self.cpu.regs[0] = (self.frames * 33) as u32;
+                self.cpu.regs[0] = self.guest_ticks();
                 self.cpu.set_pc(self.cpu.regs[14]);
                 return ApiDispatch::Continue;
             }
@@ -4069,8 +4635,8 @@ impl VxpMachine {
                 self.cpu.set_pc(self.cpu.regs[14]);
                 return ApiDispatch::Continue;
             }
-            // vm_file_seek(handle, offset, base) -> new position, or -1 when
-            // the target falls outside the file.
+            // vm_file_seek(handle, offset, base) -> new position, or -1 for an
+            // unknown handle or a negative target.
             "vm_file_seek" => {
                 let size = self
                     .handles
@@ -4078,15 +4644,24 @@ impl VxpMachine {
                     .and_then(|f| self.vfs.size_of(&f.path))
                     .unwrap_or(0);
                 let current = self.handles.get(&call.r0).map(|f| f.pos).unwrap_or(0);
+                // The firmware numbers the origins from one, not from zero:
+                // the SDK's own `vm_file_seek` wrapper increments the C
+                // `SEEK_SET`/`SEEK_CUR`/`SEEK_END` constant before calling in.
+                // Reading them as 0-based made every `seek(1, CUR)` land at
+                // "end of file plus one", which stranded the whole SoYou
+                // resource reader in an EOF retry loop.
                 let target = match call.r2 {
-                    0 => i64::from(call.r1 as i32),                      // BASE_BEGIN
-                    1 => i64::from(current) + i64::from(call.r1 as i32), // BASE_CURR
-                    2 => i64::from(size) + i64::from(call.r1 as i32),    // BASE_END
+                    0 | 1 => i64::from(call.r1 as i32),                  // BASE_BEGIN
+                    2 => i64::from(current) + i64::from(call.r1 as i32), // BASE_CURR
+                    3 => i64::from(size) + i64::from(call.r1 as i32),    // BASE_END
                     _ => -1,
                 };
-                let seeked = (0..=i64::from(size))
-                    .contains(&target)
-                    .then_some(target as u32);
+                // Standard fseek semantics: any non-negative target is legal,
+                // including one past the end of the file. Titles probe for a
+                // file's length with `seek(0, END)` and some stream readers
+                // deliberately step past the last byte, so rejecting that
+                // would strand them in a retry loop.
+                let seeked = (target >= 0).then_some(target as u32);
                 if let (Some(pos), Some(file)) = (seeked, self.handles.get_mut(&call.r0)) {
                     file.pos = pos;
                     self.cpu.regs[0] = pos;
@@ -4154,6 +4729,24 @@ impl VxpMachine {
                     self.vfs.remove(&key.0);
                 }
                 self.cpu.regs[0] = 0;
+                self.cpu.set_pc(self.cpu.regs[14]);
+                return ApiDispatch::Continue;
+            }
+            // vm_file_get_modify_time(VMWSTR path, vm_time_t* out) -> 0 when
+            // the file is present. The VFS keeps no timestamps, so the fields
+            // are reported as zero rather than invented; callers use them to
+            // decide whether a cached file is stale, and an epoch value only
+            // means "reload", never "corrupt".
+            "vm_file_get_modify_time" => {
+                let path = self.read_guest_path(call.r0, 260);
+                let exists = self.vfs.exists(&path);
+                if exists && call.r1 != 0 {
+                    // vm_time_t: year, mon, day, hour, min, sec.
+                    for index in 0..6 {
+                        let _ = self.memory.write32(call.r1 + index * 4, 0);
+                    }
+                }
+                self.cpu.regs[0] = if exists { 0 } else { u32::MAX };
                 self.cpu.set_pc(self.cpu.regs[14]);
                 return ApiDispatch::Continue;
             }
@@ -4264,6 +4857,35 @@ impl VxpMachine {
                 self.cpu.set_pc(self.cpu.regs[14]);
                 return ApiDispatch::Continue;
             }
+            // vm_graphic_get_character_info(VMWCHAR c, vm_graphic_char_info*):
+            // fills {dwidth, width, height, ascent, descent} for one glyph.
+            // The embedded font is fixed-height, so the vertical metrics are
+            // the same for every character and only the advance varies.
+            "vm_graphic_get_character_info" => {
+                let ch = char::from_u32(call.r0 & 0xFFFF).unwrap_or(' ');
+                let advance = u32::from(glyph_advance(ch));
+                let height = u32::from(GLYPH_HEIGHT);
+                let ok = if call.r1 == 0 {
+                    false
+                } else {
+                    let fields = [advance, advance, height, height - 2, 2];
+                    let mut written = true;
+                    for (index, value) in fields.into_iter().enumerate() {
+                        if self
+                            .memory
+                            .write32(call.r1 + index as u32 * 4, value)
+                            .is_err()
+                        {
+                            written = false;
+                            break;
+                        }
+                    }
+                    written
+                };
+                self.cpu.regs[0] = if ok { 0 } else { u32::MAX };
+                self.cpu.set_pc(self.cpu.regs[14]);
+                return ApiDispatch::Continue;
+            }
             "vm_graphic_get_string_baseline" => {
                 self.cpu.regs[0] = u32::from(GLYPH_HEIGHT) - 2;
                 self.cpu.set_pc(self.cpu.regs[14]);
@@ -4308,6 +4930,34 @@ impl VxpMachine {
                 self.cpu.set_pc(self.cpu.regs[14]);
                 return ApiDispatch::Continue;
             }
+            // Battery gauge. Half full is what a handset sitting on a desk
+            // reports, and it keeps charge-aware menus off their low-battery
+            // path.
+            "vm_get_battery_level" => {
+                self.cpu.regs[0] = 50;
+                self.cpu.set_pc(self.cpu.regs[14]);
+                return ApiDispatch::Continue;
+            }
+            // vm_create_window(...) / vm_destroy_window(...): the VRE window
+            // manager. This machine presents one full-screen surface, so the
+            // request is acknowledged with handle 0 and teardown is a no-op.
+            "vm_create_window" => {
+                log::debug!(
+                    "window requested: {:#x} {:#x} {:#x} {:#x}",
+                    call.r0,
+                    call.r1,
+                    call.r2,
+                    call.r3
+                );
+                self.cpu.regs[0] = 0;
+                self.cpu.set_pc(self.cpu.regs[14]);
+                return ApiDispatch::Continue;
+            }
+            "vm_destroy_window" | "vm_show_window" | "vm_hide_window" => {
+                self.cpu.regs[0] = 0;
+                self.cpu.set_pc(self.cpu.regs[14]);
+                return ApiDispatch::Continue;
+            }
             // ---- Audio ---------------------------------------------
             "vm_set_volume" => {
                 self.volume = call.r0.min(100);
@@ -4323,6 +4973,15 @@ impl VxpMachine {
             // MIDI playback is tracked so the stop/get_time calls stay
             // consistent; rendering the stream needs a synthesiser.
             "vm_midi_play_by_bytes" | "vm_midi_play_by_bytes_ex" => {
+                self.next_midi_id += 1;
+                self.cpu.regs[0] = self.next_midi_id;
+                self.cpu.set_pc(self.cpu.regs[14]);
+                return ApiDispatch::Continue;
+            }
+            // vm_midi_play(VMINT id) starts a tune from the phone's built-in
+            // ringtone bank. The request is accepted so callers keep their
+            // id bookkeeping, and the silent synthesiser reports a handle.
+            "vm_midi_play" => {
                 self.next_midi_id += 1;
                 self.cpu.regs[0] = self.next_midi_id;
                 self.cpu.set_pc(self.cpu.regs[14]);
