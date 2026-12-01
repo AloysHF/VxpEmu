@@ -470,14 +470,19 @@ fn glyph_advance(ch: char) -> u16 {
         .unwrap_or(GLYPH_HEIGHT / 2)
 }
 
-fn draw_text_on(
-    buffer: &mut [u16],
+/// Visit every inked pixel of `text` laid out at `(x, y)` on a canvas of
+/// `width` x `height`.
+///
+/// The layout lives here so that the same glyph placement serves both kinds of
+/// canvas the firmware exposes: a layer the machine owns, and a guest buffer
+/// the title holds a pointer to.
+fn for_each_text_pixel(
     width: u16,
     height: u16,
     text: &str,
-    x: u16,
-    y: u16,
-    color: u16,
+    x: i32,
+    y: i32,
+    mut put: impl FnMut(u16, u16),
 ) {
     let mut cx = x;
     for ch in text.chars() {
@@ -491,24 +496,42 @@ fn draw_text_on(
         let Some(glyph) = unifont::get_glyph(ch).or_else(|| unifont::get_glyph('?')) else {
             continue;
         };
-        let gw = glyph.get_width() as u16;
-        if cx.saturating_add(gw) > width {
+        let gw = glyph.get_width() as i32;
+        // A negative x is a string sliding in from the left edge; stop only
+        // once the layout has left the canvas on the right.
+        if cx >= i32::from(width) {
             break;
         }
-        for row in 0..16u16 {
+        for row in 0..GLYPH_HEIGHT {
             for col in 0..gw {
                 if glyph.get_pixel(col as usize, row as usize) {
                     let px = cx + col;
-                    let py = y.saturating_add(row);
-                    if px < width && py < height {
-                        let idx = usize::from(py) * usize::from(width) + usize::from(px);
-                        buffer[idx] = color;
+                    let py = y + i32::from(row);
+                    if px >= 0 && py >= 0 && px < i32::from(width) && py < i32::from(height) {
+                        put(px as u16, py as u16);
                     }
                 }
             }
         }
         cx += gw;
     }
+}
+
+fn draw_text_on(
+    buffer: &mut [u16],
+    width: u16,
+    height: u16,
+    text: &str,
+    x: i32,
+    y: i32,
+    color: u16,
+) {
+    for_each_text_pixel(width, height, text, x, y, |px, py| {
+        let idx = usize::from(py) * usize::from(width) + usize::from(px);
+        if let Some(slot) = buffer.get_mut(idx) {
+            *slot = color;
+        }
+    });
 }
 
 /// One queued guest event.
@@ -1646,8 +1669,14 @@ impl VxpMachine {
     /// scratch block and return its guest address.
     fn publish_wide_string(&mut self, text: &str) -> u32 {
         let ptr = self.next_api_string_slot();
+        // A converted string can be several times longer than the narrow
+        // source (two bytes per character), so it is clamped to the space
+        // left in the scratch window. Running past the end would land in the
+        // guest stack directly above it.
+        let room = (self.api_scratch() + API_SCRATCH_SIZE).saturating_sub(ptr) as usize;
+        let max_units = room.saturating_sub(2) / 2;
         let mut bytes: Vec<u8> = Vec::new();
-        for unit in text.encode_utf16() {
+        for unit in text.encode_utf16().take(max_units) {
             bytes.extend_from_slice(&unit.to_le_bytes());
         }
         bytes.extend_from_slice(&[0, 0]);
@@ -2079,6 +2108,59 @@ impl VxpMachine {
             return None;
         }
         self.images.get(canvas as usize - 1)
+    }
+
+    /// Paint `text` on the canvas named by `buffer`.
+    ///
+    /// The text calls of the VRE 1.x SDK address their target the way the
+    /// blitter does — by the canvas *pointer* handed out for a layer (and
+    /// occasionally by the bare `0`/handle spelling the other primitives use),
+    /// so both forms resolve here. Pointer targets are written through to
+    /// guest RAM: the title keeps drawing into that same block with its own
+    /// rasteriser, and the composite reads it back, so a copy kept only in the
+    /// host layer would be erased on the next frame.
+    fn draw_text_at(&mut self, buffer: u32, text: &str, x: i32, y: i32, color: u16) {
+        // Resolve the target to a layer index, or to a bare guest block.
+        let owner = if buffer < SURFACE_HANDLE_LIMIT {
+            Some(if (buffer as usize) < self.layers.len() {
+                buffer as usize
+            } else {
+                self.active_layer
+            })
+        } else {
+            self.layers.iter().position(|layer| {
+                layer.guest_buf == buffer
+                    || layer.guest_buf.saturating_add(VM_CANVAS_DATA_OFFSET) == buffer
+            })
+        };
+        let Some(index) = owner else {
+            // A block the machine does not know the size of: clip it against
+            // the screen, like the blitter does for unknown buffers.
+            if buffer == 0 {
+                return;
+            }
+            let (width, height) = (self.screen.width(), self.screen.height());
+            let stride = u32::from(width) * 2;
+            for_each_text_pixel(width, height, text, x, y, |px, py| {
+                let addr = buffer + u32::from(py) * stride + u32::from(px) * 2;
+                let _ = self.memory.write16(addr, color);
+            });
+            return;
+        };
+        let layer = &mut self.layers[index];
+        draw_text_on(&mut layer.buffer, layer.w, layer.h, text, x, y, color);
+        // A canvas the guest also writes into is composited from guest RAM, so
+        // the host copy above would be dropped. Mirror the same pixels into
+        // it to keep the two in step.
+        if !layer.guest_buf_used || layer.guest_buf == 0 {
+            return;
+        }
+        let (ptr, width, height) = (layer.guest_buf, layer.w, layer.h);
+        let stride = u32::from(width) * 2;
+        for_each_text_pixel(width, height, text, x, y, |px, py| {
+            let addr = ptr + u32::from(py) * stride + u32::from(px) * 2;
+            let _ = self.memory.write16(addr, color);
+        });
     }
 
     /// The pixel extent of a guest buffer: `(pixel pointer, width, height)`.
@@ -3092,8 +3174,8 @@ impl VxpMachine {
                         layer.w,
                         layer.h,
                         &text,
-                        call.r0 as u16,
-                        call.r1 as u16,
+                        call.r0 as i16 as i32,
+                        call.r1 as i16 as i32,
                         color,
                     );
                 }
@@ -3309,15 +3391,32 @@ impl VxpMachine {
                 self.cpu.set_pc(self.cpu.regs[14]);
                 return ApiDispatch::Continue;
             }
+            // vm_graphic_drawtext(VMINT x, VMINT y, VMWSTR s, VMINT len,
+            // VMINT color) draws on the active layer at a *signed* position:
+            // titles centre their strings by passing a negative x and scroll
+            // them by advancing it. `len` is the byte length of the wide
+            // string and the colour arrives on the stack.
             "vm_graphic_drawtext" => {
-                let text = self.read_guest_ucs2_path(call.r2, 256);
-                let x = call.r1.min(u16::MAX as u32) as u16;
-                let color = self.stack_word(0).unwrap_or(0xFFFF) as u16;
+                let x = call.r0 as i16 as i32;
+                let y = call.r1 as i16 as i32;
+                let units = if call.r3 == 0 {
+                    256
+                } else {
+                    (call.r3 as usize / 2).clamp(1, 256)
+                };
+                let text = self.read_guest_ucs2_path(call.r2, units);
+                let color = self
+                    .stack_word(0)
+                    .map(|c| c as u16)
+                    .filter(|c| *c != 0)
+                    .unwrap_or(0xFFFF);
+                log::trace!(
+                    "drawtext at ({x}, {y}) color={color:#06x} len={} text={text:?}",
+                    call.r3
+                );
                 // The firmware composes layers to the screen after each
                 // PAINT, so draw calls land in the host layer buffer.
-                if let Some(layer) = self.layers.get_mut(self.active_layer) {
-                    draw_text_on(&mut layer.buffer, layer.w, layer.h, &text, x, 8, color);
-                }
+                self.draw_text_at(0, &text, x, y, color);
                 self.cpu.regs[0] = 0;
                 self.cpu.set_pc(self.cpu.regs[14]);
                 return ApiDispatch::Continue;
@@ -3427,18 +3526,15 @@ impl VxpMachine {
             // VMWSTR s, VMINT length) draws with the colour set through
             // vm_graphic_setcolor rather than a per-call argument.
             "vm_graphic_textout_to_layer" => {
-                self.ensure_layer(call.r0);
-                let x = call.r1 as i16 as u16;
-                let y = call.r2 as i16 as u16;
+                let x = call.r1 as i16 as i32;
+                let y = call.r2 as i16 as i32;
                 let text = self.read_guest_ucs2_path(call.r3, 512);
                 let color = self.global_color;
                 log::trace!(
                     "textout_to_layer layer={} at ({x}, {y}) color={color:#06x} text={text:?}",
                     call.r0
                 );
-                if let Some(layer) = self.layers.get_mut(call.r0 as usize) {
-                    draw_text_on(&mut layer.buffer, layer.w, layer.h, &text, x, y, color);
-                }
+                self.draw_text_at(call.r0, &text, x, y, color);
                 self.cpu.regs[0] = 0;
                 self.cpu.set_pc(self.cpu.regs[14]);
                 return ApiDispatch::Continue;
@@ -4216,15 +4312,19 @@ impl VxpMachine {
             // vm_graphic_textout(handle, x, y, VMWSTR text, color). The
             // fourth argument is UCS-2 and arrives in R3, with the colour on
             // the stack.
+            // vm_graphic_textout(VMINT canvas, VMINT x, VMINT y, VMWSTR s,
+            // VMINT color). The canvas is the pointer the title got from
+            // `vm_graphic_get_layer_buffer`, not a layer handle.
             "vm_graphic_textout" => {
-                self.ensure_layer(call.r0);
-                let x = call.r1 as i16 as u16;
-                let y = call.r2 as i16 as u16;
+                let x = call.r1 as i16 as i32;
+                let y = call.r2 as i16 as i32;
                 let text = self.read_guest_ucs2_path(call.r3, 512);
                 let color = self.stack_word(0).unwrap_or(u32::from(self.global_color)) as u16;
-                if let Some(layer) = self.layers.get_mut(call.r0 as usize) {
-                    draw_text_on(&mut layer.buffer, layer.w, layer.h, &text, x, y, color);
-                }
+                log::trace!(
+                    "textout canvas={:#x} at ({x}, {y}) color={color:#06x} text={text:?}",
+                    call.r0
+                );
+                self.draw_text_at(call.r0, &text, x, y, color);
                 self.cpu.regs[0] = 0;
                 self.cpu.set_pc(self.cpu.regs[14]);
                 return ApiDispatch::Continue;
@@ -4632,12 +4732,16 @@ impl VxpMachine {
             // string. Callers pass the result straight into narrow-string
             // APIs, so it lives in the API scratch block; the block rotates
             // through a few slots to keep nested calls independent.
+            // vm_ucs2_string(VMSTR src) -> VMWSTR. Widens a GB2312/GBK string
+            // into a platform-owned UCS-2 buffer; the allocation is what the
+            // titles want, so they pass the result straight to the text calls.
+            // Encoding the argument instead of decoding it handed them back a
+            // narrow buffer that the wide-string readers then decoded as
+            // garbage.
             "vm_ucs2_string" => {
-                let text = self.read_guest_ucs2_path(call.r0, 512);
-                let (encoded, _, _) = encoding_rs::GBK.encode(&text);
-                let ptr = self.next_api_string_slot();
-                let _ = self.memory.write_bytes(ptr, &encoded);
-                let _ = self.memory.write8(ptr + encoded.len() as u32, 0);
+                let bytes = self.read_guest_bytes(call.r0, 512);
+                let (decoded, _, _) = encoding_rs::GB18030.decode(&bytes);
+                let ptr = self.publish_wide_string(&decoded);
                 self.cpu.regs[0] = ptr;
                 self.cpu.set_pc(self.cpu.regs[14]);
                 return ApiDispatch::Continue;
@@ -5500,6 +5604,53 @@ mod tests {
         machine.memory.write32(color_addr, 0x0000_F800).unwrap();
         call(&mut machine, "vm_graphic_setcolor", color_addr, 0, 0, 0);
         assert_eq!(machine.global_color, 0xF800);
+    }
+
+    #[test]
+    fn textout_paints_into_the_canvas_pointer_it_is_given() {
+        let mut machine = test_machine();
+        call(&mut machine, "vm_graphic_create_layer", 0, 0, 240, 320);
+        call(&mut machine, "vm_graphic_get_layer_buffer", 0, 0, 0, 0);
+        let canvas = machine.cpu.regs[0];
+        assert_ne!(canvas, 0);
+
+        // textout(canvas pointer, x, y, text) with the colour on the stack.
+        let text = machine.heap_cursor + 0x4000;
+        for (index, unit) in "AB".encode_utf16().enumerate() {
+            machine
+                .memory
+                .write16(text + index as u32 * 2, unit)
+                .unwrap();
+        }
+        machine.memory.write16(text + 4, 0).expect("terminator");
+        machine
+            .memory
+            .write32(machine.cpu.regs[13], 0xFFFF)
+            .expect("stack colour");
+        call(&mut machine, "vm_graphic_textout", canvas, 4, 8, text);
+        assert_eq!(machine.cpu.regs[0], 0);
+
+        // The glyphs must land in guest RAM: the title composites through the
+        // buffer it holds, so a host-only copy is invisible.
+        let painted = (0..16u32 * 240 * 4)
+            .filter_map(|offset| machine.memory.read16(canvas + offset).ok())
+            .filter(|word| *word == 0xFFFF)
+            .count();
+        assert!(painted > 0, "textout painted nothing into the canvas");
+    }
+
+    #[test]
+    fn ucs2_string_widens_its_argument() {
+        let mut machine = test_machine();
+        let src = machine.heap_cursor + 0x5000;
+        // "AB" in GBK, NUL-terminated.
+        machine.memory.write_bytes(src, b"AB\0").unwrap();
+        call(&mut machine, "vm_ucs2_string", src, 0, 0, 0);
+        let wide = machine.cpu.regs[0];
+        assert_ne!(wide, 0);
+        assert_eq!(machine.memory.read16(wide).unwrap(), u16::from(b'A'));
+        assert_eq!(machine.memory.read16(wide + 2).unwrap(), u16::from(b'B'));
+        assert_eq!(machine.memory.read16(wide + 4).unwrap(), 0);
     }
 
     #[test]
