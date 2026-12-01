@@ -47,6 +47,13 @@ pub mod key_evt {
     pub const DOWN: u32 = 2;
 }
 
+/// Pen event types (vmio.h): the touch callback receives one of these.
+pub mod pen_evt {
+    pub const DOWN: u32 = 1;
+    pub const UP: u32 = 2;
+    pub const MOVE: u32 = 3;
+}
+
 /// Platform key codes (vmkeypad.h): direction and soft keys are negative,
 /// the numeric keypad uses its ASCII digit, star and pound their symbols.
 pub mod key_code {
@@ -541,6 +548,8 @@ pub enum GuestEvent {
     Sys(u32, u32),
     /// A keyboard event: type (1 = up, 2 = down) and platform key code.
     Key(u32, i32),
+    /// A pen event: type (1 = down, 2 = up, 3 = move) and screen position.
+    Pen(u32, i32, i32),
     /// A timer callback: the timer handle and the callback address.
     Timer(u32, u32),
 }
@@ -681,6 +690,12 @@ pub struct VxpMachine {
     pending_keys: Vec<(u32, i32)>,
     /// Scripted key schedule: (frame, key) pairs injected as key events.
     press_schedule: Vec<(u32, VxpKey)>,
+    /// Pen transitions waiting for the current guest callback to finish.
+    pending_pen: Vec<(u32, i32, i32)>,
+    /// Scripted taps: (frame, x, y) injected as a pen down/up pair.
+    tap_schedule: Vec<(u32, i32, i32)>,
+    /// Where the pen tip is while it is down, for transition filtering.
+    pen_pos: Option<(i32, i32)>,
     frames: u64,
     /// Multiply-with-addend state behind `srand`/`rand`.
     rand_state: u32,
@@ -1025,6 +1040,9 @@ impl VxpMachine {
             last_held: Default::default(),
             pending_keys: Vec::new(),
             press_schedule: Vec::new(),
+            pending_pen: Vec::new(),
+            tap_schedule: Vec::new(),
+            pen_pos: None,
             frames: 0,
             rand_state: 1,
             instructions: 0,
@@ -1131,6 +1149,17 @@ impl VxpMachine {
                 queue.push_back(GuestEvent::Key(key_evt::UP, key.code()));
             }
         }
+        queue.extend(
+            self.pending_pen
+                .drain(..)
+                .map(|(evt, x, y)| GuestEvent::Pen(evt, x, y)),
+        );
+        for (frame, x, y) in &self.tap_schedule {
+            if *frame == frame_no {
+                queue.push_back(GuestEvent::Pen(pen_evt::DOWN, *x, *y));
+                queue.push_back(GuestEvent::Pen(pen_evt::UP, *x, *y));
+            }
+        }
 
         // Keyboard change detection against the previous frame.
         if self.keyboard_handler.is_some() {
@@ -1208,6 +1237,19 @@ impl VxpMachine {
                         };
                         self.cpu.regs[0] = evt;
                         self.cpu.regs[1] = code as u32;
+                        self.cpu.set_pc(handler);
+                        self.cpu.regs[14] = IDLE_ADDR;
+                    }
+                    // vm_pen_handler_t is (event, x, y); a touch title does
+                    // everything from this callback, which is why the pen is
+                    // the only input a large part of the corpus reacts to.
+                    GuestEvent::Pen(evt, x, y) => {
+                        let Some(handler) = self.pen_handler else {
+                            continue;
+                        };
+                        self.cpu.regs[0] = evt;
+                        self.cpu.regs[1] = x as u32;
+                        self.cpu.regs[2] = y as u32;
                         self.cpu.set_pc(handler);
                         self.cpu.regs[14] = IDLE_ADDR;
                     }
@@ -1337,14 +1379,13 @@ impl VxpMachine {
                 self.cpu.regs[14]
             );
         }
-        self.pending_keys
-            .extend(queue.into_iter().filter_map(|event| {
-                if let GuestEvent::Key(event, key) = event {
-                    Some((event, key))
-                } else {
-                    None
-                }
-            }));
+        for event in queue {
+            match event {
+                GuestEvent::Key(event, key) => self.pending_keys.push((event, key)),
+                GuestEvent::Pen(event, x, y) => self.pending_pen.push((event, x, y)),
+                _ => {}
+            }
+        }
         self.frames += 1;
     }
 
@@ -1429,6 +1470,23 @@ impl VxpMachine {
                 for (slot, chunk) in layer.buffer.iter_mut().zip(tmp.chunks_exact(2)) {
                     *slot = u16::from_le_bytes([chunk[0], chunk[1]]);
                 }
+            }
+        }
+        if log::log_enabled!(log::Level::Debug) {
+            for (index, layer) in self.layers.iter().enumerate() {
+                let inked = layer.buffer.iter().filter(|pixel| **pixel != 0).count();
+                log::debug!(
+                    "layer{index}: buf={:#x} used={} {}x{}@{},{} inked={} key={:#x} alpha={}",
+                    layer.guest_buf,
+                    layer.guest_buf_used,
+                    layer.w,
+                    layer.h,
+                    layer.x,
+                    layer.y,
+                    inked,
+                    layer.transparent_color,
+                    layer.alpha
+                );
             }
         }
         let width = usize::from(self.screen.width());
@@ -2403,6 +2461,7 @@ impl VxpMachine {
         let row_bytes = width as usize * 2;
         let mut row = vec![0u8; row_bytes];
         let mut blended = vec![0u8; row_bytes];
+        let mut painted = 0usize;
         for line in 0..height {
             let src_addr = (i64::from(src_ptr)
                 + i64::from(sy + line) * i64::from(src_stride) * 2
@@ -2442,8 +2501,21 @@ impl VxpMachine {
                 let b = mix(u32::from(over) & 0x1F, u32::from(under) & 0x1F, 0x1F);
                 let value = (r << 11) | (g << 5) | b;
                 dst_chunk.copy_from_slice(&value.to_le_bytes());
+                painted += 1;
             }
             self.memory.write_bytes(dst_addr, &blended).ok();
+        }
+        if painted == 0 {
+            log::debug!(
+                "blt painted nothing: src={:#x} ptr={:#x} stride={} key={:?} {}x{} alpha={}",
+                src,
+                src_ptr,
+                src_stride,
+                color_key,
+                width,
+                height,
+                alpha
+            );
         }
     }
 
@@ -4128,6 +4200,10 @@ impl VxpMachine {
             "vm_load_resource" => {
                 let name = self.read_guest_cstr(call.r0, 260);
                 let data = self.resource_lookup(&name);
+                let head: Vec<u8> = data
+                    .as_ref()
+                    .map(|bytes| bytes[..bytes.len().min(12)].to_vec())
+                    .unwrap_or_default();
                 let (ptr, size) = match data {
                     Some(bytes) => (
                         self.publish_block(0, &bytes).unwrap_or(0),
@@ -4138,7 +4214,9 @@ impl VxpMachine {
                 if call.r1 != 0 {
                     let _ = self.memory.write32(call.r1, size);
                 }
-                log::debug!("vm_load_resource({name:?}) -> {ptr:#010x} ({size} bytes)");
+                log::debug!(
+                    "vm_load_resource({name:?}) -> {ptr:#010x} ({size} bytes) head={head:02x?}"
+                );
                 self.cpu.regs[0] = ptr;
                 self.cpu.set_pc(self.cpu.regs[14]);
                 return ApiDispatch::Continue;
@@ -5708,6 +5786,47 @@ impl VxpMachine {
     /// Install the scripted key schedule for the headless frontend.
     pub fn set_press_schedule(&mut self, schedule: Vec<(u32, VxpKey)>) {
         self.press_schedule = schedule;
+    }
+
+    /// Install the scripted tap schedule: `(frame, x, y)` pen down/up pairs.
+    ///
+    /// A large part of the corpus is touch-only — it registers
+    /// `vm_reg_pen_callback` and ignores the keypad — so driving those titles
+    /// from a script needs a pen, not a key.
+    pub fn set_tap_schedule(&mut self, schedule: Vec<(u32, i32, i32)>) {
+        self.tap_schedule = schedule;
+    }
+
+    /// Queue one pen down/up pair at a screen position.
+    pub fn tap_screen(&mut self, x: i32, y: i32) {
+        self.pending_pen.push((pen_evt::DOWN, x, y));
+        self.pending_pen.push((pen_evt::UP, x, y));
+    }
+
+    /// Move the pen to `(x, y)` with the tip down, queueing only transitions.
+    ///
+    /// The frontend calls this every host frame while the mouse button is
+    /// held, so the repetitive moves of a stationary pointer are filtered
+    /// out here instead of filling the event queue.
+    pub fn pen_to(&mut self, x: i32, y: i32) {
+        let here = (x, y);
+        if self.pen_pos == Some(here) {
+            return;
+        }
+        let event = if self.pen_pos.is_some() {
+            pen_evt::MOVE
+        } else {
+            pen_evt::DOWN
+        };
+        self.pen_pos = Some(here);
+        self.pending_pen.push((event, x, y));
+    }
+
+    /// Lift the pen, queueing an up event when the tip was down.
+    pub fn pen_lift(&mut self) {
+        if let Some((x, y)) = self.pen_pos.take() {
+            self.pending_pen.push((pen_evt::UP, x, y));
+        }
     }
 
     /// Convenience for tests: press, advance `frames_total` frames, release.

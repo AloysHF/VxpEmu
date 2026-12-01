@@ -5,9 +5,9 @@
 //! `--headless`, `--exec-steps`, `--screenshot`) drive deterministic package
 //! inspection and capture for the compatibility corpus.
 
-use anyhow::{Context, Result};
+use anyhow::{bail, Context, Result};
 use clap::Parser;
-use minifb::{Key, Window, WindowOptions};
+use minifb::{Key, MouseButton, MouseMode, Window, WindowOptions};
 use std::collections::HashSet;
 use std::path::PathBuf;
 
@@ -89,6 +89,10 @@ struct Args {
     /// Scripted key presses as `frame:key` pairs, e.g. `30:lsk,65:ok`.
     #[arg(long, value_name = "SCHEDULE", value_delimiter = ',')]
     press: Vec<String>,
+
+    /// Scripted screen taps as `frame:x:y` triples, e.g. `20:120:160`.
+    #[arg(long, value_name = "SCHEDULE", value_delimiter = ',')]
+    tap: Vec<String>,
 }
 
 fn parse_key(name: &str) -> Option<VxpKey> {
@@ -120,6 +124,24 @@ fn parse_press_schedule(specs: &[String]) -> Result<Vec<(u32, VxpKey)>> {
         schedule.push((frame, key));
     }
     schedule.sort_by_key(|(frame, _)| *frame);
+    Ok(schedule)
+}
+
+/// Parse `frame:x:y` triples into an ordered tap schedule.
+fn parse_tap_schedule(specs: &[String]) -> Result<Vec<(u32, i32, i32)>> {
+    let mut schedule = Vec::new();
+    for spec in specs {
+        let parts: Vec<&str> = spec.split(':').collect();
+        let (frame, x, y) = match parts.as_slice() {
+            [frame, x, y] => (*frame, *x, *y),
+            _ => bail!("invalid --tap entry {spec:?}: expected frame:x:y"),
+        };
+        let frame: u32 = frame.parse().context("invalid frame number in --tap")?;
+        let x: i32 = x.parse().context("invalid x coordinate in --tap")?;
+        let y: i32 = y.parse().context("invalid y coordinate in --tap")?;
+        schedule.push((frame, x, y));
+    }
+    schedule.sort_by_key(|(frame, ..)| *frame);
     Ok(schedule)
 }
 
@@ -178,6 +200,18 @@ fn run_window(machine: &mut VxpMachine, scale: u32) -> Result<()> {
             } else {
                 machine.keypad_mut().release(*guest);
             }
+        }
+
+        // The emulated panel is a touch screen: a mouse button held over the
+        // window is a finger on the glass, and dragging is a pen move.
+        match window.get_mouse_down(MouseButton::Left) {
+            true => {
+                if let Some((x, y)) = window.get_mouse_pos(MouseMode::Discard) {
+                    let point = ((x as i32) / scale as i32, (y as i32) / scale as i32);
+                    machine.pen_to(point.0, point.1);
+                }
+            }
+            false => machine.pen_lift(),
         }
 
         machine.run_frame();
@@ -253,6 +287,8 @@ fn main() -> Result<()> {
     }
     let schedule = parse_press_schedule(&args.press)?;
     machine.set_press_schedule(schedule);
+    let taps = parse_tap_schedule(&args.tap)?;
+    machine.set_tap_schedule(taps);
 
     if let Some(frames_total) = args.exec_steps {
         println!("boot:      entry {:#010x}", machine.boot_info.entry);
