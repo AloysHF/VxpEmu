@@ -19,13 +19,14 @@ Three payload layouts exist under the same extension:
 | Variant | First bytes | Layout |
 |---|---|---|
 | Regular | `7F 45 4C 46` (ELF) | ARM ELF image; the `.vm_res` section holds images, audio, and strings unpacked |
-| Compressed | `0x78 0x9C` / `0x78 0xDA` (zlib) | A single zlib stream over code and resources; produced by the Gameloft toolchain. Inflate before ELF parsing |
+| Compressed | zlib header or five-byte LZMA1 properties prefix | Separate compressed code and data streams, with file-backed resources. The loader reconstructs a flat ARM image |
 | ELF | `7F 45 4C 46` (ELF) | Raw ELF images used by IoT boards |
 
-The loader distinguishes compressed packages by the zlib CMF byte plus the
-header check bits; everything starting with the ELF magic goes down the ELF
-path. `.axf` files are the plain ELF container of VRE 1.x — the extension
-is the only content-level difference from the ELF `.vxp` variant.
+The loader uses the zlib header or the LZMA1 properties prefix together with
+a valid compressed descriptor. Packages with ELF magic go through the ELF
+loader. The `.axf` extension identifies the legacy VRE container. The ELF
+section layout determines whether the loader relocates static-base writable
+data, including for ELF-based `.vxp` packages.
 
 ELF images may be `ET_EXEC` (fixed virtual addresses) or `ET_DYN`
 (position-independent). Both are mapped at the guest RAM base; `ET_DYN`
@@ -60,14 +61,14 @@ than trusting a charset flag.
 
 ## Compressed layout
 
-Packages starting with the byte `0x78` are **not** one whole deflate
-stream — the byte is simply the zlib CMF of the first section. The file
-is a sequence of parts (verified against 11 real packages):
+The first stream contains the read-only code section. The descriptor
+identifies the stored and decoded lengths of the separate code and
+writable data streams.
 
 | Part | Content |
 |---|---|
-| `0 .. ro_size` | zlib stream of the read-only (code) section |
-| `rw_offset .. +rw_size` | zlib stream of the read-write (data) section |
+| `0 .. ro_size` | zlib or LZMA1 stream of the read-only (code) section |
+| `rw_offset .. +rw_size` | zlib or LZMA1 stream of the writable data section |
 | `res_offset .. +res_size` | `.vm_res` resource blob |
 | `tags_offset - 4 - 36` | 36-byte descriptor (`compress_ads_elf_info`-style): ro/rw offset, compressed size, decompressed size, BSS size, res offset/size |
 | `tags_offset - 4` | descriptor size, u32 (36) |
@@ -79,6 +80,11 @@ RW right after it, then the zero-filled BSS tail; the entry point is
 image offset 0. The tag block, being at the tail of the on-disk file,
 parses the same way as for ELF packages — names and RAM sizes are
 available for compressed packages too.
+
+Each LZMA1 stream starts with one properties byte and a four-byte
+little-endian dictionary size, followed by raw LZMA1 data. The decoded
+size comes from the VXP descriptor. The loader checks the section lengths
+and caps the reconstructed code, data, and BSS image at 32 MiB.
 
 ## Resource section
 

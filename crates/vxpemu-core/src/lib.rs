@@ -11,14 +11,14 @@
 //! # Formats
 //!
 //! - MRE `.vxp`: ARM EABI5 ELF with a `.vm_res` resource section and a TLV
-//!   tag block terminated by `VDE10`; the Gameloft variant zlib-compresses
-//!   code and resources
+//!   tag block terminated by `VDE10`; compressed variants store the code
+//!   and writable data as zlib or raw LZMA1 streams
 //! - VRE 1.x `.axf`: ARM ELF container
 //!
 //! # Status
 //!
 //! Experimental. The crate implements package format detection (including
-//! the zlib path for compressed packages), an ARMv5TE interpreter, the
+//! zlib and LZMA1 for compressed packages), an ARMv5TE interpreter, the
 //! application boot protocol, a `vm_` API bridge covering the common
 //! system, graphics, file, heap, and event services, an event-driven frame
 //! loop, and a platform-independent RGB565 screen. Thumb code, audio, save

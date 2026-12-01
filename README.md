@@ -26,42 +26,39 @@ VxpEmu uses the `vxpemu` command, crates and libretro core identifiers.
 
 ## Status
 
-> **Experimental (version 0.1.0).** Both package generations load and
-> execute: the ARMv5TE interpreter runs real packages through the platform
-> boot protocol, the `vm_` API bridge serves symbol resolution, file
-> system, heap, text formatting, and graphics calls, and the event loop
-> drives guest PAINT handlers — rendering actual frames (verified on an
-> MRE title drawn through `vm_graphic_fillrect`/`drawtext`). Compatibility
-> is still limited; see [Game Compatibility](docs/Game-Compatibility.md)
-> for the verification criteria.
+> **Experimental (version 0.1.0).** Scripted gameplay is verified for a VRE
+> `.axf` title and an MRE `.vxp` title in the standalone and libretro
+> builds. The [compatibility list](docs/Game-Compatibility.md) records
+> the tested packages, controls, and known limitations.
 
 ## Features
 
 ### Implemented
 
-- **Package format detection** — regular, compressed (Gameloft-toolchain
-  zlib), and ELF `.vxp` layouts plus VRE 1.x `.axf`; compressed packages
-  rebuild the firmware image from their segmented zlib streams
+- **Package format detection** — regular, compressed, and ELF `.vxp`
+  layouts plus VRE 1.x `.axf`. The loader reconstructs compressed firmware
+  images directly from zlib or raw LZMA1 streams.
 - **ARMv5TE interpreter** — user-mode ARM and Thumb states: data processing,
-  word/halfword/signed transfers, block transfers, multiply, the branch
+  word/halfword/signed transfers, doubleword and block transfers, multiply, the branch
   family (B/BL/BX/BLX), long Thumb branches, stack operations, and typed
   halts for unimplemented encodings
 - **ELF loading** — `ET_EXEC` and `ET_DYN` images with `PT_LOAD` mapping,
   ARM dynamic relocations (`RELATIVE`/`ABS32`/`JUMP_SLOT`), and explicit
   errors for unresolved imports
-- **MRE boot protocol** — segment mapping, the argument block, and the
-  R9/R0/LR register conventions
+- **VRE and MRE boot protocols** — segment mapping, the boot argument
+  block, and VRE static-base data relocation
 - **`vm_` API bridge** — symbol resolution (`vm_get_sym_entry`), screen
   geometry, time, vsprintf, GB2312→UCS-2 conversion, wstrlen, the file
   family (open/close/read/write/getsize/mkdir over in-memory handles),
   heap (malloc/calloc/free/realloc), and the graphics family
   (layers, fillrect, drawtext with embedded CJK glyphs, string metrics)
-- **Event loop** — CREATE/PAINT system events drive guest handlers every
-  frame; guest timers fire on their period
+- **Event loop** — CREATE and PAINT at startup, with keypad transitions
+  and periodic guest timers during execution
 - **Rendering** — guest graphics compose into the RGB565 screen
-  framebuffer, captured headlessly as PNG
-- **Feature-phone screen model** — RGB565 framebuffer sized from the
-  package tags with a 240×320 default
+  framebuffer, with transparent image blits and headless PNG capture
+- **Feature-phone screen model** — 240×320 RGB565 framebuffer
+- **Package resources** — lookup of images, strings, and other assets in
+  ELF and compressed packages through the resource bridge
 - **Guest file system** — drive-letter style paths over in-memory storage
 - **Standalone frontend** — the `vxpemu` binary opens a scaled minifb window
   (`--scale`), maps host keys onto the phone keypad, and also offers headless
@@ -75,12 +72,11 @@ VxpEmu uses the `vxpemu` command, crates and libretro core identifiers.
 
 ### Planned (Roadmap)
 
-- **Broader `vm_` surface** — the remaining graphics/canvas calls and the
-  resource family (`vm_res_*`)
+- **Broader `vm_` surface** — remaining graphics, resource, and device APIs
 - **Remaining Thumb coverage** — encodings seen after the first ET_DYN
   bring-up pass still stop with typed halts
-- **VRE stack conventions** — several VRE-era packages dereference pointers
-  the current boot/stack model does not supply
+- **Package compatibility** — remaining boot, runtime, and display issues
+  across both generations
 - **Audio** — the `vm_` audio bridge and MIDI/PCM playback (no samples yet)
 - **Network services** — the platform's online features
 

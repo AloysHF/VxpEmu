@@ -3,10 +3,8 @@
 //! Three on-disk `.vxp` layouts exist:
 //!
 //! - **Regular**: ARM ELF image with an unpacked `.vm_res` resource section
-//! - **Compressed** (historically produced by the Gameloft toolchain): the
-//!   code and resource payloads are a single zlib stream; the icon stays
-//!   unpacked. These files start with the zlib header bytes `0x78 0x9C` or
-//!   `0x78 0xDA`
+//! - **Compressed**: separate zlib or raw LZMA streams for code and writable
+//!   data, with resources retained at their original file offsets
 //! - **ELF**: raw ELF images used by IoT boards
 //!
 //! VRE 1.x packages use the `.axf` extension and are plain ARM ELF images.
@@ -14,19 +12,21 @@
 //! marker `VDE10`; the tags describe the application name, package id,
 //! target resolution, RAM requirements, and compiler type.
 
-use std::io::Read;
+use std::io::{self, Read};
 
 use crate::error::VxpError;
 
 /// ASCII terminator of the MRE tag block.
 pub const TAG_BLOCK_MAGIC: &[u8; 5] = b"VDE10";
 
+const MAX_FLAT_IMAGE_SIZE: u32 = 32 * 1024 * 1024;
+
 /// How the package payload is stored on disk.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum PackageKind {
     /// Uncompressed ARM ELF image with unpacked resources.
     RegularVxp,
-    /// zlib-compressed code and resources (`0x78` first byte).
+    /// Code and writable data compressed with zlib or raw LZMA.
     CompressedVxp,
     /// Raw ELF image (IoT boards).
     Elf,
@@ -123,33 +123,127 @@ pub fn detect_package_kind(data: &[u8], extension: Option<&str>) -> Result<Packa
             _ => PackageKind::Elf,
         });
     }
-    // zlib streams start with 0x78 (CMF: deflate, 32K window) and a valid
-    // FCHECK combination — 0x9C and 0xDA cover every package seen so far.
-    if b0 == 0x78 && (b1 == 0x9C || b1 == 0xDA) {
-        return Ok(PackageKind::CompressedVxp);
-    }
-    if b0 == 0x78 && (b1 & 0x20) == 0 {
-        // Other valid zlib header variants still mean "compressed package".
+    if (b0 == 0x78 && (b1 & 0x20) == 0)
+        || is_zlib_stream(data)
+        || lzma_package_descriptor(data).is_some()
+    {
         return Ok(PackageKind::CompressedVxp);
     }
     Ok(PackageKind::RegularVxp)
 }
 
-/// Inflate a compressed package payload.
-///
-/// Regular and ELF packages are returned as-is; the compressed layout is
-/// reconstructed into a flat memory image by [`parse_compressed_image`]
-/// before it reaches this helper, so the passthrough covers the rest.
+/// Return the first decoded stream of a compressed package, or the original
+/// bytes of an ELF package. Use [`read_package_info`] to load the full image.
 pub fn package_payload(data: &[u8], kind: PackageKind) -> Result<Vec<u8>, VxpError> {
     match kind {
         PackageKind::RegularVxp | PackageKind::Elf | PackageKind::LegacyAxf => Ok(data.to_vec()),
         PackageKind::CompressedVxp => {
+            if !is_zlib_stream(data) {
+                if let Some(descriptor) = lzma_package_descriptor(data) {
+                    return inflate_section(
+                        data,
+                        descriptor_word(descriptor, 0),
+                        descriptor_word(descriptor, 1),
+                        descriptor_word(descriptor, 2),
+                        "RO",
+                    );
+                }
+            }
             let mut decoder = flate2::read::ZlibDecoder::new(data);
             let mut out = Vec::new();
             decoder.read_to_end(&mut out)?;
             Ok(out)
         }
     }
+}
+
+fn is_zlib_stream(data: &[u8]) -> bool {
+    data.first_chunk::<2>().is_some_and(|&[cmf, flags]| {
+        cmf & 0x0f == 8
+            && cmf >> 4 <= 7
+            && flags & 0x20 == 0
+            && u16::from_be_bytes([cmf, flags]).is_multiple_of(31)
+    })
+}
+
+fn lzma_header(data: &[u8]) -> Option<(u8, u32, &[u8])> {
+    let (&[props, d0, d1, d2, d3], stream) = data.split_first_chunk::<5>()?;
+    // A raw LZMA range coder starts with a zero byte.
+    if props > 224 || stream.first() != Some(&0) {
+        return None;
+    }
+    Some((props, u32::from_le_bytes([d0, d1, d2, d3]), stream))
+}
+
+fn descriptor_word(descriptor: &[u8; 40], index: usize) -> u32 {
+    let start = index * 4;
+    u32::from_le_bytes(descriptor[start..start + 4].try_into().unwrap())
+}
+
+fn compressed_descriptor(data: &[u8], tag_offset: usize) -> Option<&[u8; 40]> {
+    let descriptor = data.get(..tag_offset)?.last_chunk::<40>()?;
+    (descriptor_word(descriptor, 9) == 36).then_some(descriptor)
+}
+
+fn lzma_package_descriptor(data: &[u8]) -> Option<&[u8; 40]> {
+    // The properties prefix alone is not a package magic. Require a
+    // descriptor whose RO stream at offset zero has the prefix.
+    let &[b0, b1, b2, b3, ..] = data.last_chunk::<12>()?;
+    let tags = u32::from_le_bytes([b0, b1, b2, b3]) as usize;
+    let descriptor = compressed_descriptor(data, tags)?;
+    if descriptor_word(descriptor, 0) != 0 {
+        return None;
+    }
+    let ro_size = descriptor_word(descriptor, 1) as usize;
+    lzma_header(data.get(..tags - 40)?.get(..ro_size)?)?;
+    Some(descriptor)
+}
+
+fn inflate_section(
+    data: &[u8],
+    offset: u32,
+    size: u32,
+    expected: u32,
+    name: &'static str,
+) -> Result<Vec<u8>, VxpError> {
+    let fail = |error| VxpError::InflateSection(name, error);
+    let invalid = |message| fail(io::Error::new(io::ErrorKind::InvalidData, message));
+    if expected > MAX_FLAT_IMAGE_SIZE {
+        return Err(invalid(
+            "decompressed section exceeds the 32 MiB image limit",
+        ));
+    }
+    let stream = data
+        .get(offset as usize..)
+        .and_then(|remaining| remaining.get(..size as usize))
+        .ok_or_else(|| invalid("compressed section outside file"))?;
+    let mut out = Vec::new();
+    if is_zlib_stream(stream) {
+        flate2::read::ZlibDecoder::new(stream)
+            .take(u64::from(expected) + 1)
+            .read_to_end(&mut out)
+            .map_err(fail)?;
+    } else if let Some((props, dictionary, payload)) = lzma_header(stream) {
+        let mut decoder = lzma_rust2::LzmaReader::new_with_props(
+            payload,
+            u64::from(expected),
+            props,
+            dictionary,
+            None,
+        )
+        .map_err(fail)?;
+        decoder.set_relaxed_end_condition(false);
+        decoder.read_to_end(&mut out).map_err(fail)?;
+    } else {
+        return Err(invalid("unknown compressed stream header"));
+    }
+    if out.len() != expected as usize {
+        return Err(fail(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("size mismatch: got {} want {expected}", out.len()),
+        )));
+    }
+    Ok(out)
 }
 
 /// The compressed-package memory image, laid out as the firmware loads it:
@@ -166,84 +260,32 @@ pub struct CompressedImage {
     pub resources: Option<(u32, u32)>,
 }
 
-/// Parse the compressed (Gameloft-toolchain) layout.
-///
-/// The file keeps the tag block and a `compress_ads_elf_info` descriptor at
-/// its tail; the RO and RW sections are separate zlib streams referenced by
-/// the descriptor rather than one big deflate stream over the whole file.
+/// Inflate the RO and RW streams named by the `compress_ads_elf_info`
+/// descriptor and append the zero-filled BSS.
 fn parse_compressed_image(data: &[u8], tags_offset: u32) -> Result<CompressedImage, VxpError> {
-    if tags_offset < 4 {
-        return Err(VxpError::NotImplemented(
-            "compressed package without a tag offset",
-        ));
-    }
-    let info_size_pos = tags_offset as usize - 4;
-    if info_size_pos + 4 > data.len() {
-        return Err(VxpError::NotImplemented(
-            "compressed info size out of bounds",
-        ));
-    }
-    let info_size = u32::from_le_bytes([
-        data[info_size_pos],
-        data[info_size_pos + 1],
-        data[info_size_pos + 2],
-        data[info_size_pos + 3],
-    ]);
-    if info_size != 36 {
-        return Err(VxpError::NotImplemented(
+    let descriptor =
+        compressed_descriptor(data, tags_offset as usize).ok_or(VxpError::NotImplemented(
             "compressed info block is not the 36-byte compress_ads_elf_info layout",
-        ));
-    }
-    let info_start = info_size_pos - 36;
-    let f = |i: usize| {
-        u32::from_le_bytes([
-            data[info_start + i * 4],
-            data[info_start + i * 4 + 1],
-            data[info_start + i * 4 + 2],
-            data[info_start + i * 4 + 3],
-        ])
-    };
-    let (ro_offset, ro_size, org_ro_size, rw_offset, rw_size, org_rw_size, zi_size) =
-        (f(0), f(1), f(2), f(3), f(4), f(5), f(6));
-    // Words 7 and 8 are the resource section's file offset and length. The
-    // section is stored uncompressed, so it stays readable in the raw file
-    // while the code has to be inflated.
-    let resource_section = match (f(7), f(8)) {
-        (offset, size) if size != 0 && offset as usize + size as usize <= data.len() => {
-            Some((offset, size))
-        }
-        _ => None,
-    };
+        ))?;
+    let [ro_offset, ro_size, org_ro_size, rw_offset, rw_size, org_rw_size, zi_size, res_offset, res_size] =
+        std::array::from_fn(|i| descriptor_word(descriptor, i));
+    let image_size = org_ro_size
+        .checked_add(org_rw_size)
+        .and_then(|size| size.checked_add(zi_size))
+        .filter(|&size| size <= MAX_FLAT_IMAGE_SIZE)
+        .ok_or(VxpError::NotImplemented(
+            "compressed image exceeds the 32 MiB limit",
+        ))?;
+    let resource_section = (res_size != 0
+        && res_offset
+            .checked_add(res_size)
+            .is_some_and(|end| end as usize <= data.len()))
+    .then_some((res_offset, res_size));
 
-    let inflate =
-        |offset: u32, size: u32, expected: u32, what: &'static str| -> Result<Vec<u8>, VxpError> {
-            let start = offset as usize;
-            let end = start + size as usize;
-            let stream = data
-                .get(start..end)
-                .ok_or(VxpError::NotImplemented("compressed section outside file"))?;
-            let mut decoder = flate2::read::ZlibDecoder::new(stream);
-            let mut out = Vec::with_capacity(expected as usize);
-            decoder
-                .read_to_end(&mut out)
-                .map_err(|e| VxpError::InflateSection(what, e))?;
-            if out.len() != expected as usize {
-                return Err(VxpError::InflateSection(
-                    what,
-                    std::io::Error::new(
-                        std::io::ErrorKind::InvalidData,
-                        format!("size mismatch: got {} want {}", out.len(), expected),
-                    ),
-                ));
-            }
-            Ok(out)
-        };
-
-    let ro = inflate(ro_offset, ro_size, org_ro_size, "RO")?;
-    let rw = inflate(rw_offset, rw_size, org_rw_size, "RW")?;
-    let mut payload = ro;
+    let mut payload = inflate_section(data, ro_offset, ro_size, org_ro_size, "RO")?;
+    let rw = inflate_section(data, rw_offset, rw_size, org_rw_size, "RW")?;
     payload.extend_from_slice(&rw);
-    payload.resize(payload.len() + zi_size as usize, 0);
+    payload.resize(image_size as usize, 0);
 
     Ok(CompressedImage {
         payload,
@@ -275,12 +317,7 @@ pub fn read_package_info(data: &[u8], extension: Option<&str>) -> Result<Package
                 .map(|t| t.offset)
                 .ok_or(VxpError::NotImplemented(
                     "compressed package without a tag block",
-                ));
-            if let Err(e) = tags_offset {
-                log::warn!("compressed: tags none; tail={:?}", &data[data.len() - 12..]);
-                return Err(e);
-            }
-            let tags_offset = tags_offset.unwrap();
+                ))?;
             let image = parse_compressed_image(data, tags_offset)?;
             let flat = FlatLayout {
                 ro_size: image.org_ro_size,
@@ -337,6 +374,17 @@ pub fn read_package_info(data: &[u8], extension: Option<&str>) -> Result<Package
 mod tests {
     use super::*;
 
+    // Raw LZMA1 with the five-byte VXP properties prefix, encoding
+    // the same synthetic strings as the zlib fixture.
+    const LZMA_RO: &[u8] = &[
+        0x5D, 0, 0, 1, 0, 0, 0x31, 0x9B, 0xC8, 0xB0, 0x56, 0x92, 0x0A, 0x6B, 0x0B, 0xD6, 0x98,
+        0x28, 0xFF, 0xFD, 0x9C, 0xB0, 0,
+    ];
+    const LZMA_RW: &[u8] = &[
+        0x5D, 0, 0, 1, 0, 0, 0x39, 0x1D, 0xC8, 0xAB, 0x88, 0x67, 0x96, 0xA8, 0x0C, 0xFF, 0xFF,
+        0xFD, 0x51, 0, 0,
+    ];
+
     #[test]
     fn detects_compressed_vxp_by_zlib_header() {
         let data = [0x78, 0xDA, 0xEC, 0x7D];
@@ -382,55 +430,71 @@ mod tests {
         };
         let ro = z(b"codedata");
         let rw = z(b"rwdata");
+        let data = test_compressed_package(&ro, &rw);
+        assert_compressed_image(&data);
+    }
 
-        let mut body = Vec::new();
-        body.extend_from_slice(&ro);
-        body.extend_from_slice(&rw);
+    #[test]
+    fn reconstructs_the_lzma_compressed_layout() {
+        let data = test_compressed_package(LZMA_RO, LZMA_RW);
+        assert_compressed_image(&data);
+        let ro = package_payload(&data, PackageKind::CompressedVxp).unwrap();
+        assert_eq!(ro, b"codedata");
+    }
 
-        let info_size: u32 = 36;
-        let info: [u32; 9] = [
-            0,               // ro_offset: the RO zlib stream IS the file head
-            ro.len() as u32, // ro_size (compressed)
-            8,               // org_ro_size
-            ro.len() as u32, // rw_offset
-            rw.len() as u32, // rw_size
-            6,               // org_rw_size
-            4,               // zi_size (BSS)
-            0,               // res_offset
-            0,               // res_size
-        ];
-        // Tail: info + descriptor size + tag block + the offset word 12
-        // bytes before EOF with two padding words.
-        let mut info_part = Vec::new();
-        for v in info {
-            info_part.extend_from_slice(&v.to_le_bytes());
+    #[test]
+    fn rejects_a_truncated_lzma_section() {
+        let data = test_compressed_package(LZMA_RO, &LZMA_RW[..10]);
+        assert!(matches!(
+            read_package_info(&data, Some("vxp")),
+            Err(VxpError::InflateSection("RW", _))
+        ));
+    }
+
+    fn test_compressed_package(ro: &[u8], rw: &[u8]) -> Vec<u8> {
+        let mut data = ro.to_vec();
+        data.extend_from_slice(rw);
+        let resource_offset = data.len() as u32;
+        data.extend_from_slice(b"icon.gif\0");
+        data.extend_from_slice(&18u32.to_le_bytes()); // Relative offset after directory.
+        data.extend_from_slice(&3u32.to_le_bytes());
+        data.extend_from_slice(b"\0gif");
+        let resource_size = data.len() as u32 - resource_offset;
+
+        for word in [
+            0,
+            ro.len() as u32,
+            8,
+            ro.len() as u32,
+            rw.len() as u32,
+            6,
+            4,
+            resource_offset,
+            resource_size,
+            36,
+        ] {
+            data.extend_from_slice(&word.to_le_bytes());
         }
-        // The descriptor size sits immediately before the tag block.
-        info_part.extend_from_slice(&info_size.to_le_bytes());
-        let mut tag_part = Vec::new();
-        tag_part.extend_from_slice(&(0x04u32).to_le_bytes());
-        tag_part.extend_from_slice(&(4u32).to_le_bytes());
-        tag_part.extend_from_slice(b"game");
-        tag_part.extend_from_slice(&0u32.to_le_bytes()); // terminator
-        let tags_offset = body.len() as u32 + info_part.len() as u32;
-        let mut tail = info_part;
-        tail.extend_from_slice(&tag_part);
-        tail.extend_from_slice(&tags_offset.to_le_bytes());
-        tail.extend_from_slice(&0u32.to_le_bytes()); // padding word
-        tail.extend_from_slice(&0u32.to_le_bytes()); // padding word
-                                                     // The RO stream starts at file offset 0; its own zlib CMF byte is
-                                                     // what makes detect_package_kind classify the package as compressed.
-        let mut data = Vec::new();
-        data.extend_from_slice(&body);
-        data.extend_from_slice(&tail);
+        let tags_offset = data.len() as u32;
+        data.extend_from_slice(&4u32.to_le_bytes()); // App name tag.
+        data.extend_from_slice(&4u32.to_le_bytes());
+        data.extend_from_slice(b"game");
+        data.extend_from_slice(&0u32.to_le_bytes());
+        data.extend_from_slice(&tags_offset.to_le_bytes());
+        data.extend_from_slice(&[0; 8]);
+        data
+    }
 
-        let info = read_package_info(&data, Some("vxp")).unwrap();
+    fn assert_compressed_image(data: &[u8]) {
+        let info = read_package_info(data, Some("vxp")).unwrap();
         assert_eq!(info.kind, PackageKind::CompressedVxp);
         assert_eq!(info.entry_offset, Some(0));
         assert_eq!(info.app_name.as_deref(), Some("game"));
-        // Image = RO(8) + RW(6) + BSS(4), in firmware load order.
-        assert_eq!(&info.payload[0..8], b"codedata");
-        assert_eq!(&info.payload[8..14], b"rwdata");
-        assert_eq!(info.payload.len(), 18);
+        assert_eq!(info.payload, b"codedatarwdata\0\0\0\0");
+        assert_eq!(info.resource_bytes(), data);
+        assert_eq!(
+            info.resources.data(info.resource_bytes(), "icon.gif"),
+            Some(b"gif".as_slice())
+        );
     }
 }

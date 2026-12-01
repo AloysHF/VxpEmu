@@ -9,6 +9,7 @@ license.workspace = true
 thiserror.workspace = true
 log.workspace = true
 flate2.workspace = true
+lzma-rust2.workspace = true
 encoding_rs.workspace = true
 unifont.workspace = true
 image.workspace = true

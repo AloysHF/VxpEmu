@@ -556,8 +556,12 @@ pub struct VxpMachine {
     active_layer: usize,
     /// Whether the boot VM_MSG_CREATE has been dispatched.
     create_sent: bool,
+    /// Whether the initial VM_MSG_PAINT has been dispatched.
+    initial_paint_sent: bool,
     /// Keys held at the end of the previous frame, for change detection.
     last_held: std::collections::BTreeSet<VxpKey>,
+    /// Key transitions waiting for the current guest callback to finish.
+    pending_keys: Vec<(u32, i32)>,
     /// Scripted key schedule: (frame, key) pairs injected as key events.
     press_schedule: Vec<(u32, VxpKey)>,
     frames: u64,
@@ -851,7 +855,9 @@ impl VxpMachine {
             keyboard_handler: None,
             pen_handler: None,
             create_sent: false,
+            initial_paint_sent: false,
             last_held: Default::default(),
+            pending_keys: Vec::new(),
             press_schedule: Vec::new(),
             frames: 0,
             halt: None,
@@ -921,13 +927,25 @@ impl VxpMachine {
         if let Some(addr) = self.resolver_slot_addr {
             let _ = self.memory.write32(addr, crate::memory::API_BASE);
         }
-        // Frame event model: build the event queue (scripted key presses,
-        // keyboard change detection, boot CREATE, and the per-frame PAINT),
-        // then run the guest through each event to the idle marker.
+        // Deliver boot events before the first input, then run each callback
+        // to the idle marker before dispatching the next event.
         let now_held: std::collections::BTreeSet<VxpKey> =
             self.keypad.held_keys().into_iter().collect();
 
         let mut queue: std::collections::VecDeque<GuestEvent> = Default::default();
+        if self.sysevt_handler.is_some() {
+            if !self.create_sent {
+                queue.push_back(GuestEvent::Sys(vm_msg::CREATE, 0));
+            }
+            if !self.initial_paint_sent {
+                queue.push_back(GuestEvent::Sys(vm_msg::PAINT, 0));
+            }
+        }
+        queue.extend(
+            self.pending_keys
+                .drain(..)
+                .map(|(event, key)| GuestEvent::Key(event, key)),
+        );
 
         // Scripted presses scheduled for this frame: down + up pair.
         let frame_no = self.frames as u32;
@@ -952,15 +970,6 @@ impl VxpMachine {
         // Messages the guest posted to itself through `vm_post_msg`.
         for (msg, wparam) in self.pending_msgs.drain(..) {
             queue.push_back(GuestEvent::Sys(msg, wparam));
-        }
-
-        // Boot CREATE once after registration, then the per-frame PAINT.
-        if self.sysevt_handler.is_some() {
-            if !self.create_sent {
-                self.create_sent = true;
-                queue.push_back(GuestEvent::Sys(vm_msg::CREATE, 0));
-            }
-            queue.push_back(GuestEvent::Sys(vm_msg::PAINT, 0));
         }
 
         // Fire guest timers whose period has elapsed (33 ms per frame).
@@ -1001,6 +1010,8 @@ impl VxpMachine {
                         let Some(handler) = self.sysevt_handler else {
                             continue;
                         };
+                        self.create_sent |= msg == vm_msg::CREATE;
+                        self.initial_paint_sent |= msg == vm_msg::PAINT;
                         self.cpu.regs[0] = msg;
                         self.cpu.regs[1] = param;
                         self.cpu.set_pc(handler);
@@ -1096,6 +1107,14 @@ impl VxpMachine {
                 },
             }
         }
+        self.pending_keys
+            .extend(queue.into_iter().filter_map(|event| {
+                if let GuestEvent::Key(event, key) = event {
+                    Some((event, key))
+                } else {
+                    None
+                }
+            }));
         self.frames += 1;
     }
 
@@ -1764,9 +1783,23 @@ impl VxpMachine {
         if dst_ptr == 0 {
             return;
         }
-        // Unknown sources are assumed to be packed at the requested width,
-        // which is how titles pass their own decoded bitmaps.
-        let src_stride = self.surface_extent(src).map(|(_, w, _)| w).unwrap_or(width);
+        let image = self
+            .images
+            .iter()
+            .find(|image| src == image.canvas || src == image.canvas + VM_CANVAS_DATA_OFFSET);
+        let (src_ptr, src_stride, src_bounds, color_key) = if let Some(image) = image {
+            (
+                image.canvas + VM_CANVAS_DATA_OFFSET,
+                i32::from(image.width),
+                Some((i32::from(image.width), i32::from(image.height))),
+                Some(image.transparent),
+            )
+        } else if let Some((ptr, w, h)) = self.surface_extent(src) {
+            (ptr, w, Some((w, h)), None)
+        } else {
+            // Unregistered buffers retain the caller's packed row stride.
+            (src, width, None, None)
+        };
 
         if sx < 0 {
             dx -= sx;
@@ -1788,11 +1821,11 @@ impl VxpMachine {
             height += dy;
             dy = 0;
         }
-        if dx + width > dst_w {
-            width = dst_w - dx;
-        }
-        if dy + height > dst_h {
-            height = dst_h - dy;
+        width = width.min(dst_w - dx);
+        height = height.min(dst_h - dy);
+        if let Some((src_w, src_h)) = src_bounds {
+            width = width.min(src_w - sx);
+            height = height.min(src_h - sy);
         }
         if width <= 0 || height <= 0 {
             return;
@@ -1802,14 +1835,14 @@ impl VxpMachine {
         let mut row = vec![0u8; row_bytes];
         let mut blended = vec![0u8; row_bytes];
         for line in 0..height {
-            let src_addr = (src as i64
+            let src_addr = (i64::from(src_ptr)
                 + i64::from(sy + line) * i64::from(src_stride) * 2
                 + i64::from(sx) * 2) as u32;
             let dst_addr = (dst_ptr as i64
                 + i64::from(dy + line) * i64::from(dst_w) * 2
                 + i64::from(dx) * 2) as u32;
             self.memory.read_bytes(src_addr, &mut row);
-            if alpha == 0xFF {
+            if alpha == 0xFF && color_key.is_none() {
                 self.memory.write_bytes(dst_addr, &row).ok();
                 continue;
             }
@@ -1821,6 +1854,9 @@ impl VxpMachine {
             for (dst_chunk, src_chunk) in blended.chunks_exact_mut(2).zip(row.chunks_exact(2)) {
                 let under = u16::from_le_bytes([dst_chunk[0], dst_chunk[1]]);
                 let over = u16::from_le_bytes([src_chunk[0], src_chunk[1]]);
+                if color_key == Some(over) {
+                    continue;
+                }
                 let mix = |a: u32, b: u32, max: u32| -> u16 {
                     (((a * scale) + (b * (255 - scale))) / 255).min(max) as u16
                 };
@@ -2125,8 +2161,7 @@ impl VxpMachine {
         match name.as_str() {
             // vm_reg_sysevt_callback(VM_SYS_EVT_CB_FUNC cb) -> success.
             // The firmware drives the registered handler with the event
-            // ids in vm_msg, one system event per frame (CREATE first,
-            // then PAINT every frame).
+            // ids in vm_msg (CREATE and PAINT on startup).
             "vm_reg_sysevt_callback" => {
                 self.sysevt_handler = Some(call.r0);
                 self.cpu.regs[0] = 1;
@@ -3527,9 +3562,6 @@ impl VxpMachine {
                 self.cpu.set_pc(self.cpu.regs[14]);
                 return ApiDispatch::Continue;
             }
-            // vm_graphic_blt(dst, dx, dy, w, h, src, sx, sy): the last three
-            // arguments arrive on the stack. `src` may name a layer or a
-            // loaded image; both are canvases to the guest.
             // vm_graphic_blt(VMBYTE* dst, VMINT x_dest, VMINT y_dest,
             // VMBYTE* src, VMINT x_src, VMINT y_src, VMINT width,
             // VMINT height, VMINT frame_index).
@@ -4517,6 +4549,85 @@ mod tests {
         machine.memory.write32(color_addr, 0x0000_F800).unwrap();
         call(&mut machine, "vm_graphic_setcolor", color_addr, 0, 0, 0);
         assert_eq!(machine.global_color, 0xF800);
+    }
+
+    #[test]
+    fn initial_paint_is_delivered_once() {
+        let mut machine = test_machine();
+        let entry = machine.cpu.pc();
+        machine.memory.write32(entry, 0xE12F_FF1E).unwrap(); // bx lr
+        let callback = entry + 0x100;
+        for (index, instruction) in [
+            0xE350_0004, // cmp r0, #CREATE
+            0x0288_8001, // addeq r8, r8, #1
+            0xE350_0001, // cmp r0, #PAINT
+            0x0289_9001, // addeq r9, r9, #1
+            0xE12F_FF1E, // bx lr
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            machine
+                .memory
+                .write32(callback + index as u32 * 4, instruction)
+                .unwrap();
+        }
+        machine.sysevt_handler = Some(callback);
+        machine.cpu.regs[9] = 0;
+        for _ in 0..4 {
+            machine.run_frame();
+        }
+        assert_eq!([machine.cpu.regs[8], machine.cpu.regs[9]], [1, 1]);
+    }
+
+    #[test]
+    fn scripted_key_survives_a_guest_handler_spanning_frames() {
+        let mut machine = test_machine();
+        let entry = machine.cpu.pc();
+        // Keep the CPU busy for just over one frame, then return to idle.
+        machine.cpu.regs[2] = INSTRUCTIONS_PER_FRAME as u32 / 2 + 4;
+        for (index, instruction) in [0xE252_2001, 0x1AFF_FFFD, 0xE12F_FF1E]
+            .into_iter()
+            .enumerate()
+        {
+            machine
+                .memory
+                .write32(entry + index as u32 * 4, instruction)
+                .unwrap();
+        }
+        let callback = entry + 0x100;
+        machine.memory.write32(callback, 0xE288_8001).unwrap(); // add r8, r8, #1
+        machine.memory.write32(callback + 4, 0xE12F_FF1E).unwrap(); // bx lr
+        machine.keyboard_handler = Some(callback);
+        machine.set_press_schedule(vec![(0, VxpKey::Ok)]);
+        machine.run_frame();
+        assert_eq!(machine.cpu.regs[8], 0);
+        machine.run_frame();
+        assert_eq!(
+            machine.cpu.regs[8], 2,
+            "both press and release reach the guest"
+        );
+    }
+
+    #[test]
+    fn direct_blit_uses_canvas_pixels_stride_and_transparency() {
+        let mut machine = test_machine();
+        let src = machine.create_canvas(3, 2);
+        let dst = machine.lend_primary_canvas();
+        for (index, pixel) in [1, TRANSPARENT_KEY, 3, 4, 5, 6].into_iter().enumerate() {
+            machine
+                .memory
+                .write16(src + VM_CANVAS_DATA_OFFSET + index as u32 * 2, pixel)
+                .unwrap();
+        }
+        machine.memory.write16(dst, 9).unwrap();
+
+        // The source rectangle starts in column 1 of a 3-pixel canvas.
+        machine.guest_blt(dst, 0, 0, src, 1, 0, 2, 2, 255);
+        machine.flush_guest_canvases();
+        let pixels = machine.screen().pixels();
+        assert_eq!(&pixels[..2], &[9, 3]);
+        assert_eq!(&pixels[240..242], &[5, 6]);
     }
 
     #[test]

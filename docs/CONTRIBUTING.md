@@ -7,8 +7,8 @@
   `cargo build` builds only the libretro core (the workspace default)
 - CI enforces `cargo fmt --check` and `cargo clippy --workspace
   --all-targets --all-features -- -D warnings`, plus the test suite
-- A pre-commit hook (cargo-husky) runs the same fmt and clippy checks
-  locally
+- Run `cargo test -p vxpemu-libretro --test smoke` to exercise the
+  libretro ABI, video, and input
 
 ## House rules
 

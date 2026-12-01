@@ -26,17 +26,11 @@
     <section>
       <h2>Status</h2>
       <p>
-        Experimental (0.1.0). Package format detection (regular, compressed,
-        and ELF <code>.vxp</code> plus VRE 1.x <code>.axf</code>), the ARMv5TE
-        interpreter, a working <code>vm_</code> API bridge, an event-driven
-        frame loop that renders real frames, a standalone frontend with a
-        windowed mode and headless capture, and a libretro core with
-        content-bound save states are in place.
-        Compatibility is still limited;
-        audio, Thumb code, and network services are not
-        implemented yet. See the
+        Experimental (0.1.0). Scripted gameplay is verified for VRE
+        <code>.axf</code> and MRE <code>.vxp</code> titles in the desktop
+        and libretro builds. Check the
         <a href="https://github.com/AloysHF/VxpEmu/blob/master/docs/Game-Compatibility.md">compatibility list</a>
-        for verified titles.
+        for tested titles and reproduction steps.
       </p>
     </section>
 
@@ -69,6 +63,9 @@
     (function () {
       var root = document.getElementById("compat-list");
       var data = window.VXP_COMPAT;
+      var siteRoot = new URL("./", document.baseURI);
+      var repoRoot = siteRoot.pathname.endsWith("/site/") ? new URL("../", siteRoot) : siteRoot;
+      var compatibility = new URL("docs/Game-Compatibility.md", repoRoot);
       if (!root || !Array.isArray(data) || data.length === 0) {
         if (root) root.innerHTML = "<p>No verified captures yet.</p>";
         return;
@@ -84,7 +81,7 @@
         card.appendChild(meta);
         if (entry.image) {
           var img = document.createElement("img");
-          img.src = entry.image;
+          img.src = new URL(entry.image, compatibility).href;
           img.alt = entry.title + " capture";
           img.style.maxWidth = "100%";
           card.appendChild(img);

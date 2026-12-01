@@ -812,8 +812,7 @@ impl Cpu {
     ///
     /// - S=0, H=1: LDRH / STRH
     /// - S=1, H=1: LDRSH (L=0 is the v5TE STRD)
-    /// - S=1, H=0: LDRSB (L=0 is UNPREDICTABLE)
-    /// - S=0, H=0: v5TE LDRD / STRD
+    /// - S=1, H=0: LDRSB (L=0 is the v5TE LDRD)
     ///
     /// The immediate form packs an 8-bit offset as imm4H:imm4L on bits
     /// 11..8 and 3..0; the register form takes a bare `Rm` on bits 3..0
@@ -831,16 +830,12 @@ impl Cpu {
         let sign = bits >> 6 & 1 != 0;
         let half = bits >> 5 & 1 != 0;
 
-        // LDRH/STRH live on S=0,H=1. The remaining combinations are the
-        // signed loads (S=1) and the v5TE double-word forms, which share
-        // this encoding: S=0/H=0 for LDRD and STRD, and S=1/H=1 with L=0
-        // for STRD.
-        if (!sign && !half) || (sign && half && !load) {
-            return self.doubleword_transfer(bits, mem);
+        if !sign && !half {
+            return Err(StepError::Unimplemented("extra load/store encoding"));
         }
-        if sign && !load {
-            // S=1,H=0 with L=0 has no defined operation.
-            return Err(StepError::Unimplemented("signed store"));
+        let transfer_pair = sign && !load;
+        if transfer_pair && (!rd.is_multiple_of(2) || rd >= 14) {
+            return Err(StepError::Unimplemented("invalid LDRD/STRD register pair"));
         }
 
         let offset = if immediate {
@@ -864,7 +859,18 @@ impl Cpu {
             base
         };
 
-        if load {
+        if transfer_pair {
+            let next = address.wrapping_add(4);
+            if half {
+                mem.write32(address, self.regs[rd as usize])?;
+                mem.write32(next, self.regs[rd as usize + 1])?;
+            } else {
+                let low = mem.read32(address)?;
+                let high = mem.read32(next)?;
+                self.regs[rd as usize] = low;
+                self.regs[rd as usize + 1] = high;
+            }
+        } else if load {
             let value = if !sign {
                 // LDRH
                 u32::from(mem.read16(address)?)
@@ -885,67 +891,7 @@ impl Cpu {
             }
             self.regs[rd as usize] = value;
         } else {
-            // STRH
-            let value = self.regs[rd as usize] as u16;
-            mem.write16(address, value)?;
-            if !pre_index || writeback {
-                self.regs[rn as usize] = final_base;
-            }
-        }
-        Ok(self.regs[15] + 4)
-    }
-
-    /// v5TE LDRD / STRD: move a register pair to two consecutive words.
-    ///
-    /// The pair is `Rt` and `Rt+1`, so `Rt` must leave room for its
-    /// successor; the offset is a four-bit immediate scaled by four or a
-    /// bare register, with the usual P/U/W addressing.
-    fn doubleword_transfer(&mut self, bits: u32, mem: &mut Memory) -> Result<u32, StepError> {
-        let rt = (bits >> 12) & 0xF;
-        let rn = (bits >> 16) & 0xF;
-        let load = bits >> 20 & 1 != 0;
-        let writeback = bits >> 21 & 1 != 0;
-        let immediate = bits >> 22 & 1 != 0;
-        let up = bits >> 23 & 1 != 0;
-        let pre_index = bits >> 24 & 1 != 0;
-
-        if rt >= 14 {
-            return Err(StepError::Unimplemented(
-                "LDRD/STRD pair overlapping PC or LR",
-            ));
-        }
-
-        let offset = if immediate {
-            (bits & 0xF) << 2
-        } else {
-            self.reg_pc_aware((bits & 0xF) as u8)
-        };
-        let offset = if up { offset } else { offset.wrapping_neg() };
-
-        let base = self.reg_pc_aware(rn as u8);
-        let address = if pre_index {
-            base.wrapping_add(offset)
-        } else {
-            base
-        };
-        let final_base = if pre_index && writeback {
-            address
-        } else if !pre_index {
-            address.wrapping_add(offset)
-        } else {
-            base
-        };
-
-        if load {
-            let low = mem.read32(address)?;
-            let high = mem.read32(address.wrapping_add(4))?;
-            self.regs[rt as usize] = low;
-            self.regs[rt as usize + 1] = high;
-        } else {
-            let low = self.regs[rt as usize];
-            let high = self.regs[rt as usize + 1];
-            mem.write32(address, low)?;
-            mem.write32(address.wrapping_add(4), high)?;
+            mem.write16(address, self.regs[rd as usize] as u16)?;
         }
         if !pre_index || writeback {
             self.regs[rn as usize] = final_base;
@@ -1650,6 +1596,7 @@ impl Cpu {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::memory::RAM_BASE;
 
     const CODE: u32 = crate::memory::RAM_BASE + 0x1000;
 
@@ -2015,6 +1962,35 @@ mod tests {
         });
         // (0x20000 * 3) >> 16 == 6, plus the accumulator.
         assert_eq!(cpu.regs[1], 13, "smlawb r1, r4, r3, r2");
+    }
+
+    #[test]
+    fn ldrd_uses_the_full_immediate_offset() {
+        // ldrd r8, r9, [sp, #0x28]
+        let (cpu, _, outcome) = run(0xE1CD_82D8, |cpu, mem| {
+            cpu.regs[13] = RAM_BASE + 0x100;
+            mem.write32(RAM_BASE + 0x128, 0x1234_5678).unwrap();
+            mem.write32(RAM_BASE + 0x12C, 0x9ABC_DEF0).unwrap();
+        });
+        assert!(matches!(outcome, StepOutcome::Ran), "got {outcome:?}");
+        assert_eq!([cpu.regs[8], cpu.regs[9]], [0x1234_5678, 0x9ABC_DEF0]);
+        assert_eq!(cpu.regs[13], RAM_BASE + 0x100);
+    }
+
+    #[test]
+    fn strd_stores_both_words_with_register_post_index() {
+        // strd r2, r3, [r4], -r5
+        let base = RAM_BASE + 0x100;
+        let (cpu, mem, outcome) = run(0xE004_20F5, |cpu, _| {
+            cpu.regs[2] = 0x1234_5678;
+            cpu.regs[3] = 0x9ABC_DEF0;
+            cpu.regs[4] = base;
+            cpu.regs[5] = 16;
+        });
+        assert!(matches!(outcome, StepOutcome::Ran), "got {outcome:?}");
+        assert_eq!(mem.read32(base).unwrap(), 0x1234_5678);
+        assert_eq!(mem.read32(base + 4).unwrap(), 0x9ABC_DEF0);
+        assert_eq!(cpu.regs[4], base - 16);
     }
 
     #[test]

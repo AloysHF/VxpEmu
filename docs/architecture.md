@@ -1,7 +1,6 @@
 # Architecture
 
-VxpEmu is a Rust workspace with three crates, mirroring the layout of the
-sibling emulator repositories in this workspace family.
+VxpEmu is a Rust workspace with a platform-independent core and two frontends.
 
 ## Crate layout
 
@@ -21,9 +20,10 @@ cross-compilation targets do not provide.
 
 | Module | Responsibility |
 |---|---|
-| `format` | Package format detection (regular / compressed / ELF `.vxp`, VRE 1.x `.axf`), zlib inflate, compressed-layout reconstruction |
+| `format` | Package detection, zlib and raw LZMA1 decoding, and compressed firmware image reconstruction |
 | `tags` | `VDE10` TLV tag block parsing and UCS-2 / GB18030 name decoding |
 | `loader` | ELF32/ARM header validation, PT_LOAD segments, and ARM dynamic relocations for `ET_DYN` images |
+| `resources` | Package resource directories and asset lookup |
 | `memory` | Flat little-endian guest address space (RAM, API slot region, idle marker) |
 | `cpu` | ARMv5TE user-mode interpreter: ARM and Thumb states, data processing, load/store, multiply, branches, API slot traps |
 | `api` | `vm_get_sym_entry` symbol-to-slot resolution table |
@@ -41,7 +41,7 @@ cross-compilation targets do not provide.
 .vxp/.axf bytes
    │ format::read_package_info  (detect kind, inflate)
    ▼
-payload (ARM ELF image + resources + tag block)
+payload (ARM ELF or reconstructed flat image, plus package metadata)
    │ loader + tag parser       (program headers, relocations, RAM size, entry)
    ▼
 address space
@@ -53,11 +53,12 @@ vm_ API bridge      (display, input, files, heap, events, time)
 Screen / Keypad / Vfs state   → frontends present one frame per tick
 ```
 
-Key properties, following the house rules from the sibling projects:
-
 - The core stays platform-independent and drivable headlessly; windows,
   audio devices, and libretro details live in the frontends only
 - Both frontends advance the guest clock at 30 frames per second
+- The guest receives CREATE and its initial PAINT after callback
+  registration. Key transitions wait when a callback spans multiple frames.
+  Timers and posted messages drive later updates.
 - Error handling uses `thiserror` enums in the core and `anyhow` at the
   frontend boundaries
 - Unsupported `vm_` calls and unimplemented encodings are logged and reported
@@ -86,9 +87,12 @@ is UCS-2. See [VXP Package Format](Vxp-Format.md) for the on-disk layouts.
 
 ## Testing
 
-- 61 unit tests cover format detection, the inflate path, ELF parsing and
+- Unit tests cover format detection, the inflate path, ELF parsing and
   relocations, tag block decoding, memory, path normalization, the vsprintf
   engine, save states, and ARM/Thumb CPU instruction semantics
+- The libretro integration test links the C entry points by symbol name
+  and checks package loading, RGB565 video, and the RetroPad A and B
+  mappings with a synthetic guest
 - Regression tests for runtime bugs assert the semantic outcome of the fix
   and are verified by temporarily reverting the fix
 - Compatibility verification uses the deterministic headless capture

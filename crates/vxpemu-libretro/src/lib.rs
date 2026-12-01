@@ -4,7 +4,7 @@
 //! keypad; touchscreen/pointer mapping lands with the interactive
 //! interpreter work.
 
-use std::ffi::{c_char, c_void, CStr, CString};
+use std::ffi::{c_char, c_void, CStr};
 use std::path::PathBuf;
 use std::sync::Mutex;
 
@@ -15,7 +15,7 @@ use vxpemu_core::{VxpKey, VxpMachine};
 pub const RETRO_API_VERSION: u32 = 1;
 
 /// Accepted content extensions, mirroring the info file.
-pub const SUPPORTED_EXTENSIONS: &str = "vxp|axf";
+pub const SUPPORTED_EXTENSIONS: &CStr = c"vxp|axf";
 
 type EnvironmentCallback = unsafe extern "C" fn(cmd: u32, data: *mut c_void) -> bool;
 type VideoRefreshCallback =
@@ -23,43 +23,30 @@ type VideoRefreshCallback =
 type AudioSampleCallback = unsafe extern "C" fn(left: i16, right: i16);
 type AudioSampleBatchCallback = unsafe extern "C" fn(data: *const i16, frames: usize) -> usize;
 type InputPollCallback = unsafe extern "C" fn();
-type InputStateCallback =
-    unsafe extern "C" fn(port: usize, device: usize, index: usize, id: usize) -> i16;
+type InputStateCallback = unsafe extern "C" fn(port: u32, device: u32, index: u32, id: u32) -> i16;
 
 /// libretro environment command subset used by this core.
-///
-/// Declared as the full ABI surface the core addresses; entries referenced
-/// only by later work stay listed here for completeness.
-#[allow(dead_code)]
 mod cmd {
     pub const SET_PERFORMANCE_LEVEL: u32 = 3;
-    pub const GET_SYSTEM_DIRECTORY: u32 = 9;
+    pub const SET_PIXEL_FORMAT: u32 = 10;
     pub const GET_SAVE_DIRECTORY: u32 = 31;
-    pub const SET_SUPPORT_ACHIEVEMENTS: u32 = 66;
 }
 
-/// libretro pixel format values.
-#[allow(dead_code)]
-mod pixfmt {
-    pub const RGB565: u32 = 1;
-}
+const PIXEL_FORMAT_RGB565: u32 = 2;
 
 /// RetroPad device ids used for the keypad map.
-#[allow(dead_code)]
 mod pad {
-    pub const B: usize = 0;
-    pub const Y: usize = 1;
-    pub const SELECT: usize = 2;
-    pub const START: usize = 3;
-    pub const UP: usize = 4;
-    pub const DOWN: usize = 5;
-    pub const LEFT: usize = 6;
-    pub const RIGHT: usize = 7;
-    pub const A: usize = 8;
-    pub const X: usize = 9;
-    pub const L: usize = 10;
-    pub const R: usize = 11;
-    pub const DEVICE_JOYPAD: usize = 1;
+    pub const B: u32 = 0;
+    pub const Y: u32 = 1;
+    pub const SELECT: u32 = 2;
+    pub const START: u32 = 3;
+    pub const UP: u32 = 4;
+    pub const DOWN: u32 = 5;
+    pub const LEFT: u32 = 6;
+    pub const RIGHT: u32 = 7;
+    pub const A: u32 = 8;
+    pub const X: u32 = 9;
+    pub const DEVICE_JOYPAD: u32 = 1;
 }
 
 /// struct retro_system_info, laid out per the libretro ABI.
@@ -93,7 +80,7 @@ struct Geometry {
     base_height: u32,
     max_width: u32,
     max_height: u32,
-    aspect_ratio: f64,
+    aspect_ratio: f32,
 }
 
 #[derive(Default)]
@@ -139,42 +126,30 @@ impl Core {
         }
     }
 
-    fn load(&mut self, data: &[u8]) -> Result<(), vxpemu_core::VxpError> {
-        let extension = self
-            .content_path
+    fn load(&mut self, data: Vec<u8>, path: Option<PathBuf>) -> Result<(), vxpemu_core::VxpError> {
+        let extension = path
             .as_ref()
             .and_then(|p| p.extension())
             .and_then(|e| e.to_str());
-        let info = vxpemu_core::read_package_info(data, extension)?;
-        self.emulator = Some(VxpMachine::new(info)?);
-        self.content = data.to_vec();
-        Ok(())
-    }
-
-    fn pad_to_key(id: usize) -> Option<VxpKey> {
-        match id {
-            pad::UP => Some(VxpKey::Up),
-            pad::DOWN => Some(VxpKey::Down),
-            pad::LEFT => Some(VxpKey::Left),
-            pad::RIGHT => Some(VxpKey::Right),
-            pad::A | pad::B => Some(VxpKey::Ok),
-            pad::Y => Some(VxpKey::Lsk),
-            pad::X => Some(VxpKey::Rsk),
-            pad::START => Some(VxpKey::N(5)),
-            pad::SELECT => Some(VxpKey::Star),
-            _ => None,
+        let info = vxpemu_core::read_package_info(&data, extension)?;
+        let mut machine = VxpMachine::new(info)?;
+        if let Some(dir) = &self.save_dir {
+            machine.set_persist_dir(dir.clone());
         }
+        self.emulator = Some(machine);
+        self.content = data;
+        self.content_path = path;
+        Ok(())
     }
 }
 
 static CORE: Mutex<Core> = Mutex::new(Core::new());
 
-const LIBRARY_NAME: &str = "VxpEmu\0";
-const LIBRARY_VERSION: &str = "0.1.0\0";
+const LIBRARY_VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "\0");
 
-/// `retro_get_api_version`
+/// `retro_api_version`
 #[no_mangle]
-extern "C" fn retro_get_api_version() -> u32 {
+extern "C" fn retro_api_version() -> u32 {
     RETRO_API_VERSION
 }
 
@@ -189,10 +164,6 @@ extern "C" fn retro_set_environment(cb: Option<EnvironmentCallback>) {
             env(
                 cmd::SET_PERFORMANCE_LEVEL,
                 &perf as *const u32 as *mut c_void,
-            );
-            env(
-                cmd::SET_SUPPORT_ACHIEVEMENTS,
-                &false as *const bool as *mut c_void,
             );
         }
     }
@@ -253,9 +224,9 @@ extern "C" fn retro_deinit() {
 #[no_mangle]
 extern "C" fn retro_get_system_info(info: *mut SystemInfo) {
     let info = unsafe { &mut *info };
-    info.library_name = LIBRARY_NAME.as_ptr() as *const c_char;
+    info.library_name = c"VxpEmu".as_ptr();
     info.library_version = LIBRARY_VERSION.as_ptr() as *const c_char;
-    info.valid_extensions = SUPPORTED_EXTENSIONS.as_ptr() as *const c_char;
+    info.valid_extensions = SUPPORTED_EXTENSIONS.as_ptr();
     // The loader needs the file extension to tell `.axf` from `.vxp`.
     info.need_fullpath = true;
     info.block_extract = false;
@@ -281,7 +252,7 @@ extern "C" fn retro_get_system_av_info(info: *mut SystemAvInfo) {
         base_height: h,
         max_width: 480,
         max_height: 800,
-        aspect_ratio: f64::from(w) / f64::from(h),
+        aspect_ratio: w as f32 / h as f32,
     };
     info.timing = SystemTiming {
         fps: f64::from(FRAME_RATE),
@@ -293,7 +264,7 @@ extern "C" fn retro_get_system_av_info(info: *mut SystemAvInfo) {
 
 /// `retro_set_controller_port_device`
 #[no_mangle]
-extern "C" fn retro_set_controller_port_device(_port: usize, _device: usize) {
+extern "C" fn retro_set_controller_port_device(_port: u32, _device: u32) {
     // Only the joypad is read; nothing to reconfigure.
 }
 
@@ -302,7 +273,8 @@ extern "C" fn retro_set_controller_port_device(_port: usize, _device: usize) {
 extern "C" fn retro_reset() {
     let mut core = CORE.lock().unwrap();
     let content = core.content.clone();
-    if let Err(err) = core.load(&content) {
+    let path = core.content_path.clone();
+    if let Err(err) = core.load(content, path) {
         log::error!("reset failed: {err}");
     }
 }
@@ -329,6 +301,13 @@ unsafe extern "C" fn retro_load_game(game: *const c_void) -> bool {
     if game.path.is_null() {
         return false;
     }
+    if let Some(env) = core.callbacks.environment {
+        let mut format = PIXEL_FORMAT_RGB565;
+        if !unsafe { env(cmd::SET_PIXEL_FORMAT, (&mut format as *mut u32).cast()) } {
+            log::error!("frontend rejected RGB565");
+            return false;
+        }
+    }
     let path = unsafe { CStr::from_ptr(game.path) };
     let path = PathBuf::from(path.to_string_lossy().into_owned());
     let data = match std::fs::read(&path) {
@@ -338,24 +317,23 @@ unsafe extern "C" fn retro_load_game(game: *const c_void) -> bool {
             return false;
         }
     };
-    core.content_path = Some(path);
-    let result = core.load(&data);
-    // Guest save files persist under the frontend save directory; apply
-    // after the machine exists so the VFS picks the files up before the
-    // first frame runs.
-    let save_dir = core.save_dir.clone();
-    if result.is_ok() {
-        if let (Some(machine), Some(dir)) = (core.emulator.as_mut(), save_dir) {
-            machine.set_persist_dir(dir);
-        }
-    }
-    match result {
+    match core.load(data, Some(path)) {
         Ok(()) => true,
         Err(err) => {
             log::error!("loading package: {err}");
             false
         }
     }
+}
+
+#[no_mangle]
+extern "C" fn retro_load_game_special(_kind: u32, _games: *const c_void, _count: usize) -> bool {
+    false
+}
+
+#[no_mangle]
+extern "C" fn retro_get_region() -> u32 {
+    0 // RETRO_REGION_NTSC, also used for handhelds.
 }
 
 /// `retro_unload_game`
@@ -387,25 +365,22 @@ extern "C" fn retro_run() {
             unsafe { poll() };
         }
         if let Some(input_state) = input_state {
-            for id in [
-                pad::UP,
-                pad::DOWN,
-                pad::LEFT,
-                pad::RIGHT,
-                pad::A,
-                pad::B,
-                pad::X,
-                pad::Y,
-                pad::START,
-                pad::SELECT,
+            let held = |id| unsafe { input_state(0, pad::DEVICE_JOYPAD, 0, id) != 0 };
+            for (key, pressed) in [
+                (VxpKey::Up, held(pad::UP)),
+                (VxpKey::Down, held(pad::DOWN)),
+                (VxpKey::Left, held(pad::LEFT)),
+                (VxpKey::Right, held(pad::RIGHT)),
+                (VxpKey::Ok, held(pad::A) || held(pad::B)),
+                (VxpKey::Rsk, held(pad::X)),
+                (VxpKey::Lsk, held(pad::Y)),
+                (VxpKey::N(5), held(pad::START)),
+                (VxpKey::Star, held(pad::SELECT)),
             ] {
-                let pressed = unsafe { input_state(0, pad::DEVICE_JOYPAD, 0, id) };
-                if let Some(key) = Core::pad_to_key(id) {
-                    if pressed != 0 {
-                        machine.keypad_mut().press(key);
-                    } else {
-                        machine.keypad_mut().release(key);
-                    }
+                if pressed {
+                    machine.keypad_mut().press(key);
+                } else {
+                    machine.keypad_mut().release(key);
                 }
             }
         }
@@ -488,22 +463,16 @@ extern "C" fn retro_cheat_reset() {}
 
 /// `retro_cheat_set`
 #[no_mangle]
-extern "C" fn retro_cheat_set(_index: usize, _enabled: bool, _code: *const c_char) {}
+extern "C" fn retro_cheat_set(_index: u32, _enabled: bool, _code: *const c_char) {}
 
 /// `retro_get_memory_data`
 #[no_mangle]
-extern "C" fn retro_get_memory_data(_id: usize) -> *mut c_void {
+extern "C" fn retro_get_memory_data(_id: u32) -> *mut c_void {
     std::ptr::null_mut()
 }
 
 /// `retro_get_memory_size`
 #[no_mangle]
-extern "C" fn retro_get_memory_size(_id: usize) -> usize {
+extern "C" fn retro_get_memory_size(_id: u32) -> usize {
     0
-}
-
-/// Keep a CString alive pattern check in one place: lib names are static.
-#[allow(dead_code)]
-fn _static_cstring(s: &'static str) -> CString {
-    CString::new(s.trim_end_matches('\0')).unwrap()
 }

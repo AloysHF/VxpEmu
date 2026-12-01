@@ -3,13 +3,35 @@
 window.VXP_COMPAT = [
   {
     "n": 1,
-    "package": "*1.0.5.vxp",
-    "title": "贪吃蛇",
+    "package": "Blocks1231qv.axf",
+    "title": "美少女炫彩方块",
     "screen": "240×320",
-    "capture": "frame 12",
-    "image": "",
+    "capture": "width=\"120\" alt=\"Blocks1231qv\"> Frame 220",
+    "image": "images/Blocks1231qv.png",
+    "status": "Playable",
+    "captureNotes": "Entered the board and moved the active piece left and right",
+    "note": "Verified with desktop scripted input and libretro RetroPad"
+  },
+  {
+    "n": 2,
+    "package": "MTK直升机_176220.vxp",
+    "title": "直升机",
+    "screen": "240×320",
+    "capture": "width=\"120\" alt=\"MTK直升机_176220\"> Frame 241",
+    "image": "images/MTK%E7%9B%B4%E5%8D%87%E6%9C%BA_176220.png",
+    "status": "Playable",
+    "captureNotes": "The course scrolls, the score advances, and the helicopter responds to the confirm key",
+    "note": "The 176×220 play area is centered in the guest screen. Verified with desktop scripted input and libretro RetroPad"
+  },
+  {
+    "n": 3,
+    "package": "贪吃蛇 v1.0.5.vxp",
+    "title": "贪吃蛇 v1.0.5",
+    "screen": "240×320",
+    "capture": "width=\"120\" alt=\"贪吃蛇 v1.0.5\"> Frame 120",
+    "image": "images/%E8%B4%AA%E5%90%83%E8%9B%87%20v1.0.5.png",
     "status": "Boots",
-    "captureNotes": "`--screenshot-frames 12`: cyan fill background plus CJK text drawn through `vm_graphic_drawtext` (a diagnostic screen whose format template comes from the unimplemented resource API)",
-    "note": "Reaches the PAINT event loop and renders real guest output; needs `vm_res_get_string` to advance past the diagnostic"
+    "captureNotes": "Executes beyond its doubleword load and renders a guest diagnostic screen",
+    "note": "Gameplay remains unverified"
   }
 ];

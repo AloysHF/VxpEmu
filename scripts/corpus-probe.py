@@ -4,7 +4,7 @@
 Usage:
     python scripts/corpus-probe.py [--frames N] [--filter SUBSTR] [--jobs N]
 
-Writes ``tmp/corpus-probe-results.json`` (git-ignored) and prints a summary.
+Writes ``tmp/work/corpus-probe/results.json`` and prints a summary.
 The probe classifies each package as:
 
     OK        ran the full frame budget without halting
@@ -23,11 +23,9 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-BIN = ROOT / "target/release/vxpemu.exe"
-if not BIN.exists():
-    BIN = ROOT / "target/release/vxpemu"
+BIN = ROOT / "target/release" / ("vxpemu.exe" if os.name == "nt" else "vxpemu")
 CORPUS = ROOT / "tmp/vxp_game"
-OUT = ROOT / "tmp/corpus-probe-results.json"
+OUT = ROOT / "tmp/work/corpus-probe/results.json"
 
 RAN = re.compile(r"ran:\s*(\d+) frames,\s*(\d+) instructions(?:,\s*frame nonzero=(\d+) colors=(\d+))?")
 HALT = re.compile(r"halt:\s*(\w+)")
@@ -40,7 +38,8 @@ def probe(pkg: Path, frames: int) -> dict:
         run = subprocess.run(
             [str(BIN), str(pkg), "--headless", "--frames", str(frames)],
             capture_output=True,
-            text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=60,
         )
         out = run.stdout + run.stderr
@@ -63,11 +62,11 @@ def probe(pkg: Path, frames: int) -> dict:
     if d:
         record["detail"] = " ".join(d.group(1).split())[:300]
 
-    if run.returncode != 0 and "halt" not in record:
+    if "halt" in record:
+        record["status"] = record["halt"]
+    elif run.returncode != 0 or record.get("frames") != frames:
         record["status"] = "FAIL"
         record["error"] = " ".join(out.strip().splitlines()[-1:])[:300]
-    elif "halt" in record:
-        record["status"] = record["halt"]
     else:
         record["status"] = "OK"
     return record

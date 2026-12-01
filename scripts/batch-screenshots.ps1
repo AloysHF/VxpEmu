@@ -5,7 +5,7 @@
 .DESCRIPTION
     Runs the standalone emulator headlessly for every .vxp/.axf package
     under the selected game directory. PNG screenshots are written to
-    docs/images. When no binary is supplied, the latest release binary is
+    tmp/work/batch-screenshots. When no binary is supplied, the latest release binary is
     built before capture.
 
 .PARAMETER Frames
@@ -20,6 +20,9 @@
 
 .PARAMETER OutputDirectory
     Directory where PNG screenshots are written.
+
+.PARAMETER ReportPath
+    Optional JSON report with a row for every package and its capture result.
 
 .PARAMETER PersistDirectory
     Optional directory of guest save files, passed as --persist-dir. Seed
@@ -39,14 +42,15 @@ param(
     [string]$GameDirectory,
     [string]$OutputDirectory = "",
     [string]$PersistDirectory = "",
-    [string[]]$Press = @()
+    [string[]]$Press = @(),
+    [string]$ReportPath = ""
 )
 
 $ErrorActionPreference = "Stop"
 $repoRoot = Split-Path -Parent $PSScriptRoot
 
 if (-not $OutputDirectory) {
-    $OutputDirectory = Join-Path $repoRoot "docs\images"
+    $OutputDirectory = Join-Path $repoRoot "tmp/work/batch-screenshots"
 }
 if (-not (Test-Path -LiteralPath $GameDirectory -PathType Container)) {
     Write-Error "Game directory not found: $GameDirectory"
@@ -84,7 +88,9 @@ if (-not (Test-Path -LiteralPath $Binary -PathType Leaf)) {
 # global -Press schedule. Add an override here after verifying a different
 # sequence in docs/Game-Compatibility.md.
 $recipes = @{
-    # "银河争霸" = @{ Frames = 200; Press = @("30:ok", "90:ok") }
+    "Blocks1231qv" = @{ Frames = 220; Press = @("20:lsk", "40:ok", "100:ok", "176:right", "180:right", "184:right", "188:right", "192:right", "196:right") }
+    "MTK直升机_176220" = @{ Frames = 241; Press = @("75:ok", "100:ok", "135:ok") }
+    "贪吃蛇 v1.0.5" = @{ Frames = 120; Press = @() }
 
     # The six-press bring-up stops before these titles reach a better screen,
     # or faults inside the guest. Keep their idle 200-frame capture instead.
@@ -129,9 +135,10 @@ Write-Host ""
 $success = 0
 $warned = 0
 $failed = 0
-$usedNames = [System.Collections.Generic.Dictionary[string, int]]::new(
+$usedNames = [System.Collections.Generic.HashSet[string]]::new(
     [System.StringComparer]::OrdinalIgnoreCase
 )
+$captureResults = [System.Collections.Generic.List[object]]::new()
 $corpusRoot = (Resolve-Path -LiteralPath $GameDirectory).Path.TrimEnd([char[]]"\/")
 
 foreach ($game in $games) {
@@ -143,25 +150,20 @@ foreach ($game in $games) {
 
     $safeName = Get-SafeBaseName $baseName
     $imageDirectory = $OutputDirectory
-    $group = ""
-    if ($game.FullName.StartsWith($corpusRoot + "\", [StringComparison]::OrdinalIgnoreCase)) {
-        $relativeGamePath = $game.FullName.Substring($corpusRoot.Length + 1)
-        $group = ($relativeGamePath -split '[/\\]')[0]
-    }
+    $relativeGamePath = $game.FullName.Substring($corpusRoot.Length + 1)
+    $group = ($relativeGamePath -split '[/\\]')[0]
     if ($group -in @("A", "B", "C")) {
         $imageDirectory = Join-Path $OutputDirectory $group
         New-Item -ItemType Directory -Force -Path $imageDirectory | Out-Null
     }
-    $imageKey = Join-Path $imageDirectory $safeName
-    if ($usedNames.ContainsKey($imageKey)) {
-        $usedNames[$imageKey]++
-        $safeName = "$safeName-$($usedNames[$imageKey])"
-    } else {
-        $usedNames[$imageKey] = 1
-    }
-
     $imageName = "$safeName.png"
     $outPath = Join-Path $imageDirectory $imageName
+    $duplicate = 2
+    while (-not $usedNames.Add($outPath)) {
+        $imageName = "$safeName-$duplicate.png"
+        $outPath = Join-Path $imageDirectory $imageName
+        $duplicate++
+    }
     Write-Host -NoNewline "  $baseName ($frameLabel) ... "
 
     # The frontend overwrites the PNG in place. Record the start time so a
@@ -172,6 +174,9 @@ foreach ($game in $games) {
     $detail = "Execution failed"
     $nonzero = $null
     $colors = $null
+    $halt = $null
+    $haltDetail = $null
+    $screenshot = $null
     $exitCode = -1
     $previousErrorActionPreference = $ErrorActionPreference
     $ErrorActionPreference = "Continue"
@@ -199,6 +204,10 @@ foreach ($game in $games) {
             $nonzero = [int]$Matches[1]
             $colors = [int]$Matches[2]
         }
+        if ($diagnostics -match '(?m)^halt: (\w+)([^\r\n]*)') {
+            $halt = $Matches[1]
+            $haltDetail = $Matches[0].Trim()
+        }
 
         if ($exitCode -ne 0) {
             $diagnosticLines = @($diagnostics -split '\r?\n' |
@@ -219,19 +228,22 @@ foreach ($game in $games) {
             $status = "Warn"
             $detail = "Stale screenshot file"
             Write-Host $detail -ForegroundColor Yellow
-        } elseif ($null -eq $nonzero -or $null -eq $colors) {
-            $status = "Warn"
-            $detail = "Frame statistics unavailable"
-            Write-Host $detail -ForegroundColor Yellow
-        } elseif ($nonzero -eq 0 -or $colors -le 1) {
-            $status = "Warn"
-            $detail = "Blank or single-color frame"
-            Write-Host "$detail ($colors colors)" -ForegroundColor Yellow
         } else {
-            $status = "Pass"
-            $detail = "Rendered $colors colors"
-            $size = (Get-Item -LiteralPath $outPath).Length
-            Write-Host "OK ($colors colors, $([math]::Round($size / 1KB)) KB)" -ForegroundColor Green
+            $screenshot = if ($group -in @("A", "B", "C")) { "$group/$imageName" } else { $imageName }
+            if ($null -eq $nonzero -or $null -eq $colors) {
+                $status = "Warn"
+                $detail = "Frame statistics unavailable"
+                Write-Host $detail -ForegroundColor Yellow
+            } elseif ($nonzero -eq 0 -or $colors -le 1) {
+                $status = "Warn"
+                $detail = "Blank or single-color frame"
+                Write-Host "$detail ($colors colors)" -ForegroundColor Yellow
+            } else {
+                $status = "Pass"
+                $detail = "Rendered $colors colors"
+                $size = (Get-Item -LiteralPath $outPath).Length
+                Write-Host "OK ($colors colors, $([math]::Round($size / 1KB)) KB)" -ForegroundColor Green
+            }
         }
     } catch {
         $detail = $_.Exception.Message
@@ -245,7 +257,25 @@ foreach ($game in $games) {
         "Warn" { $warned++ }
         default { $failed++ }
     }
+    if ($ReportPath) {
+        $captureResults.Add([pscustomobject]@{
+            package = $relativeGamePath
+            image = $screenshot
+            frames = $captureFrames
+            presses = @($capturePress | Where-Object { $_ })
+            status = $status
+            nonzero = $nonzero
+            colors = $colors
+            halt = $halt
+            haltDetail = $haltDetail
+            detail = $detail
+        })
+    }
 }
 
+if ($ReportPath) {
+    ConvertTo-Json -InputObject $captureResults.ToArray() -Depth 4 |
+        Set-Content -LiteralPath $ReportPath -Encoding utf8
+}
 Write-Host ""
 Write-Host "Done: $success succeeded, $warned warned, $failed failed out of $($games.Count) total."

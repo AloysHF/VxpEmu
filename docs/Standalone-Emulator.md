@@ -82,7 +82,8 @@ vxpemu path/to/app.vxp --exec-steps 200 --trace
 - `--headless --frames N` advances N frames without a window and prints
   frame/instruction statistics
 - `--screenshot-frames N` advances the machine N frames deterministically
-- `--screenshot FILE` (or `-S FILE`) writes the presented frame as an RGB PNG
+- `--screenshot FILE` (or `-S FILE`) writes the presented frame as an RGB
+  PNG and reports the guest halt reason when execution stops
 - `--press frame:key,...` presses keys on the given frames. Keys: `up`,
   `down`, `left`, `right`, `ok`, `lsk`, `rsk`, `0`-`9`, `star`, `pound`
 - `--exec-steps N` runs a CPU-level diagnosis; `--trace` prints each frame's
@@ -90,7 +91,9 @@ vxpemu path/to/app.vxp --exec-steps 200 --trace
 
 To capture a whole corpus, run `scripts/batch-screenshots.ps1
 -GameDirectory <dir>`; it builds the release binary when `-Binary` is
-omitted and writes PNGs to `docs/images`.
+omitted. Captures go to `tmp/work/batch-screenshots` by default. Set
+`-OutputDirectory` to choose another directory and `-ReportPath` to write
+a JSON report with the capture, input schedule, pixel counts, and halt reason.
 
 ## Key mapping
 

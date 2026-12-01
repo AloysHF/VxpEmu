@@ -16,8 +16,8 @@ The cdylib is named `vxpemu`; copy it into RetroArch as
 `dylib` on macOS):
 
 ```
-target/release/vxpemu.dll        → $RETROARCH/cores/vxpemu_libretro.dll
-crates/vxpemu-libretro/vxpemu_libretro.info → $RETROARCH/info/
+target/release/vxpemu.dll        → $RETRO_ARCH_HOME/cores/vxpemu_libretro.dll
+crates/vxpemu-libretro/vxpemu_libretro.info → $RETRO_ARCH_HOME/info/
 ```
 
 Prebuilt cores for Windows, macOS, Linux (x86_64, aarch64, i686, armhf),
@@ -26,7 +26,7 @@ Android, iOS, webOS, and the browser (EmulatorJS) come from the rolling
 
 ## Content
 
-- Extensions: `.vxp` (all MRE-era variants), `.axf` (VRE 1.x)
+- Extensions: `.vxp` (VRE and MRE), `.axf` (VRE 1.x)
 - The core loads content by full path — RetroArch passes the file path and
   the loader needs the extension to pick the ELF layout
 
@@ -41,8 +41,7 @@ Android, iOS, webOS, and the browser (EmulatorJS) come from the rolling
 | Start | `5` |
 | Select | `*` |
 
-Touchscreen/pointer mapping lands with the interactive input work, mirroring
-the standalone frontend.
+The core currently accepts keypad input through RetroPad.
 
 ## Guest files
 
@@ -56,6 +55,9 @@ bincode, compressed with LZ4, and guarded by a versioned header plus a CRC32
 checksum. A state is bound to the package it was saved with and is rejected
 if loaded into different content. Guest file writes persist separately under
 the content save directory (see above).
+
+This build writes save-state format version 3. Earlier development
+snapshots require the build that created them.
 
 ## Audio
 

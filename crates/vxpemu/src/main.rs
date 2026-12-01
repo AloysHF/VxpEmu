@@ -293,6 +293,9 @@ fn main() -> Result<()> {
         std::fs::write(&out, png)
             .with_context(|| format!("writing screenshot {}", out.display()))?;
         println!("wrote {}", out.display());
+        if let Some(halt) = machine.halt() {
+            println!("halt: {halt:?}");
+        }
         return Ok(());
     }
 
