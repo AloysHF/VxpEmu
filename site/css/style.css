@@ -25,6 +25,13 @@ body {
   margin: 0 auto;
 }
 
+.hero-banner {
+  display: block;
+  width: min(100%, 520px);
+  height: auto;
+  margin: 0 0 1.5rem;
+}
+
 .hero h1 {
   margin: 0 0 0.5rem;
   font-size: 2.4rem;
@@ -94,4 +101,11 @@ footer {
   padding: 1rem 1.5rem 2rem;
   color: var(--muted);
   font-size: 0.85rem;
+}
+
+.footer-logo {
+  width: 44px;
+  height: 44px;
+  object-fit: contain;
+  margin-bottom: 0.5rem;
 }

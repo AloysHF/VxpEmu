@@ -5,10 +5,13 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>VxpEmu — Play in browser</title>
   <meta name="description" content="Run local .vxp/.axf applications in the browser with EmulatorJS + the VxpEmu WASM core. Files stay in your browser.">
+  <link rel="icon" type="image/png" href="res/logo.png">
   <link rel="stylesheet" href="css/style.css">
   <style>
     .play-page { max-width: 880px; margin: 0 auto; padding: 28px 22px 60px; }
     .play-header { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; margin-bottom: 30px; }
+    .play-brand { display: inline-flex; align-items: center; gap: 10px; }
+    .play-logo { width: 34px; height: 34px; object-fit: contain; }
     .back { color: var(--accent); text-decoration: none; border: 1px solid var(--border); border-radius: 0.4rem; padding: 7px 12px; }
     .play-title { font-size: clamp(28px, 4vw, 42px); margin: 0 0 8px; }
     .play-subtitle { color: var(--muted); margin: 0 0 24px; max-width: 640px; }
@@ -56,7 +59,10 @@
 <body>
   <main class="play-page">
     <div class="play-header">
-      <a class="back" href="index.html">← Back home</a>
+      <span class="play-brand">
+        <img class="play-logo" src="res/logo.png" alt="VxpEmu logo" width="34" height="34">
+        <a class="back" href="index.html">← Back home</a>
+      </span>
       <a class="back" href="https://github.com/AloysHF/VxpEmu">GitHub</a>
     </div>
 
