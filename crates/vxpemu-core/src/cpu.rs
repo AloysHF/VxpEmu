@@ -84,10 +84,16 @@ impl Cpu {
 
     pub fn set_pc(&mut self, value: u32) {
         let was_thumb = self.is_thumb();
-        self.regs[15] = value & !1;
+        // Bit 0 selects the instruction set. In ARM state the bottom *two*
+        // bits of the program counter do not exist, so a target with bit 1
+        // set still runs the word-aligned instruction there — which is what
+        // the hardware does with a return address that carries a Thumb-style
+        // offset by mistake.
         if value & 1 != 0 {
+            self.regs[15] = value & !1;
             self.cpsr |= cpsr::T;
         } else {
+            self.regs[15] = value & !3;
             self.cpsr &= !cpsr::T;
             if was_thumb {
                 self.thumb_bl_prefix = None;
@@ -1278,9 +1284,13 @@ impl Cpu {
                     let rm = ((bits >> 3) & 0xF) as usize;
                     let target = self.regs[rm];
                     if high_dest {
-                        // BLX register: return to Thumb, switch to ARM.
+                        // `BLX Rm` links to the next halfword and then takes
+                        // the state from bit 0 of the target, exactly like
+                        // `BX` does. Forcing the target even — as this once
+                        // did — enters every Thumb function in ARM state, so
+                        // the first halfword pair decodes as a coprocessor
+                        // instruction and the title dies there.
                         self.regs[14] = pc.wrapping_add(2) | 1;
-                        return Ok(target & !1);
                     }
                     return Ok(target);
                 }
@@ -1932,6 +1942,30 @@ mod tests {
         // BX R0
         let (cpu, _, outcome) = run_thumb(0x4700, |cpu, _| {
             cpu.regs[0] = CODE + 0x200;
+        });
+        assert!(matches!(outcome, StepOutcome::Ran), "got {outcome:?}");
+        assert_eq!(cpu.pc(), CODE + 0x200);
+        assert!(!cpu.is_thumb());
+    }
+
+    #[test]
+    fn thumb_blx_register_keeps_thumb_for_an_odd_target() {
+        // BLX R1 with an odd target: the caller stays in Thumb state.
+        let (cpu, _, outcome) = run_thumb(0x4788, |cpu, _| {
+            cpu.regs[1] = CODE + 0x201;
+        });
+        assert!(matches!(outcome, StepOutcome::Ran), "got {outcome:?}");
+        assert_eq!(cpu.pc(), CODE + 0x200);
+        assert!(cpu.is_thumb(), "BLX to an odd target must stay in Thumb");
+        // The link is the next halfword, tagged as Thumb.
+        assert_eq!(cpu.regs[14], CODE + 3);
+    }
+
+    #[test]
+    fn thumb_blx_register_enters_arm_for_an_even_target() {
+        // The mirror case: an even target is real ARM code.
+        let (cpu, _, outcome) = run_thumb(0x4788, |cpu, _| {
+            cpu.regs[1] = CODE + 0x200;
         });
         assert!(matches!(outcome, StepOutcome::Ran), "got {outcome:?}");
         assert_eq!(cpu.pc(), CODE + 0x200);
