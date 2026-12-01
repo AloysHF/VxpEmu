@@ -2440,6 +2440,57 @@ impl VxpMachine {
         }
     }
 
+    /// Copy the `width` x `height` rectangle at the top-left of `src` onto
+    /// `dst` at `(dx, dy)` flipped left-to-right.
+    ///
+    /// Titles that store one facing of a sprite call this to draw the other
+    /// one, so the flip has to keep the destination pixels it does not cover.
+    fn mirror_blt(&mut self, dst: u32, dx: i32, dy: i32, src: u32, width: i32, height: i32) {
+        if src == 0 || width <= 0 || height <= 0 {
+            return;
+        }
+        let (dst_ptr, dst_w, dst_h) = self.surface_extent(dst).unwrap_or((
+            dst,
+            i32::from(self.screen.width()),
+            i32::from(self.screen.height()),
+        ));
+        if dst_ptr == 0 {
+            return;
+        }
+        let source = self
+            .images
+            .iter()
+            .find(|image| src == image.canvas || src == image.canvas + VM_CANVAS_DATA_OFFSET)
+            .map(|image| (image.canvas + VM_CANVAS_DATA_OFFSET, i32::from(image.width)));
+        let (src_ptr, src_w) = match source {
+            Some(found) => found,
+            None => match self.surface_extent(src) {
+                Some((ptr, w, _)) => (ptr, w),
+                None => (src, width),
+            },
+        };
+        let first_x = dx.max(0);
+        let last_x = (dx + width).min(dst_w);
+        for line in 0..height {
+            let py = dy + line;
+            if py < 0 || py >= dst_h {
+                continue;
+            }
+            let src_row = src_ptr as i64 + i64::from(line) * i64::from(src_w) * 2;
+            for px in first_x..last_x {
+                let col = (width - 1) - (px - dx);
+                let value = self
+                    .memory
+                    .read16((src_row + i64::from(col) * 2) as u32)
+                    .unwrap_or(0);
+                let addr = (dst_ptr as i64
+                    + i64::from(py) * i64::from(dst_w) * 2
+                    + i64::from(px) * 2) as u32;
+                let _ = self.memory.write16(addr, value);
+            }
+        }
+    }
+
     /// Copy a rectangle from a source layer or image onto a destination
     /// layer, colour-keying the transparent marker.
     fn blit(&mut self, area: BlitArea) {
@@ -3078,7 +3129,10 @@ impl VxpMachine {
             // acknowledge: doing the read-back here would cost a full
             // framebuffer copy on every call, and titles call it per
             // primitive.
-            "vm_graphic_flush_buffer" | "vm_graphic_flush_screen" => {
+            "vm_graphic_flush_buffer"
+            | "vm_graphic_flush_screen"
+            | "vm_graph_flush_buffer"
+            | "vm_graph_flush_screen" => {
                 // Presenting from inside the paint handler is how the VRE
                 // paint-loop titles ask for the next frame.
                 if self.paint_active {
@@ -4445,7 +4499,7 @@ impl VxpMachine {
             // obtain them from `vm_graphic_get_layer_buffer` or from their own
             // heap, and a null destination means the screen. Five arguments
             // arrive on the stack under the AAPCS.
-            "vm_graphic_blt" | "vm_graphic_bitblt" | "vm_dd_blt" => {
+            "vm_graphic_blt" | "vm_graphic_bitblt" | "vm_dd_blt" | "vm_graph_blt" => {
                 let (w, h) = (
                     self.stack_word(2).unwrap_or(0),
                     self.stack_word(3).unwrap_or(0),
@@ -4474,6 +4528,20 @@ impl VxpMachine {
                     h as i32,
                     0xFF,
                 );
+                self.cpu.regs[0] = 0;
+                self.cpu.set_pc(self.cpu.regs[14]);
+                return ApiDispatch::Continue;
+            }
+            // vm_graphic_mirror(VMINT* dst, VMINT x, VMINT y, VMINT* src,
+            // VMINT width, VMINT height) copies a source rectangle onto the
+            // destination flipped left-to-right, which is how titles that
+            // only carry one facing of a sprite draw the other one.
+            "vm_graphic_mirror" | "vm_graph_mirror" => {
+                let (w, h) = (
+                    self.stack_word(0).unwrap_or(0) as i32,
+                    self.stack_word(1).unwrap_or(0) as i32,
+                );
+                self.mirror_blt(call.r0, call.r1 as i32, call.r2 as i32, call.r3, w, h);
                 self.cpu.regs[0] = 0;
                 self.cpu.set_pc(self.cpu.regs[14]);
                 return ApiDispatch::Continue;
@@ -4840,6 +4908,33 @@ impl VxpMachine {
             }
             "vm_get_operator" => {
                 self.cpu.regs[0] = 0; // UNKNOWN_OPERATOR
+                self.cpu.set_pc(self.cpu.regs[14]);
+                return ApiDispatch::Continue;
+            }
+            // vm_get_operator_code() -> the home network's MCC/MNC as a
+            // platform string. Titles show it on their start-up screen and
+            // compare the prefix to pick operator-specific artwork.
+            "vm_get_operator_code" => {
+                self.cpu.regs[0] = self.publish_wide_string("46000");
+                self.cpu.set_pc(self.cpu.regs[14]);
+                return ApiDispatch::Continue;
+            }
+            // vm_start_sensor(VMINT sensor) -> success. Nothing in the corpus
+            // reads back sensor data, so the subscription is accepted and
+            // leaves the sensor unpowered.
+            "vm_start_sensor" => {
+                log::debug!("acknowledged sensor subscription {}", call.r0);
+                self.cpu.regs[0] = 0;
+                self.cpu.set_pc(self.cpu.regs[14]);
+                return ApiDispatch::Continue;
+            }
+            // Billing hooks of the premium-SMS path. The handlers only ever
+            // queue a charge the host would have to confirm, so registering
+            // them reports success and no message is sent; a title that
+            // gates its first screen on the registration proceeds.
+            "vm_sms_set_interrupt_event_handler_forpay" | "vm_sms_set_event_handler_forpay" => {
+                log::debug!("acknowledged premium-SMS handler {}", call.r0);
+                self.cpu.regs[0] = 0;
                 self.cpu.set_pc(self.cpu.regs[14]);
                 return ApiDispatch::Continue;
             }
