@@ -1287,6 +1287,19 @@ impl VxpMachine {
                 },
             }
         }
+
+        // A title that never parks at the idle marker burns the whole budget
+        // every frame and still makes no visible progress; naming the PC it
+        // stopped on is the quickest way to tell a slow loader from a
+        // spin-wait on an event that will never arrive.
+        if budget == 0 && self.cpu.pc() != IDLE_ADDR {
+            debug!(
+                "frame {} exhausted its budget at pc={:#010x} lr={:#010x}",
+                self.frames,
+                self.cpu.pc(),
+                self.cpu.regs[14]
+            );
+        }
         self.pending_keys
             .extend(queue.into_iter().filter_map(|event| {
                 if let GuestEvent::Key(event, key) = event {
@@ -1632,6 +1645,14 @@ impl VxpMachine {
         }
         bytes.extend_from_slice(&[0, 0]);
         let _ = self.memory.write_bytes(ptr, &bytes);
+        ptr
+    }
+
+    /// Publish the platform language code (`"zh"`) as a NUL-terminated
+    /// narrow string inside the API scratch block.
+    fn publish_language_code(&mut self) -> u32 {
+        let ptr = self.next_api_string_slot();
+        let _ = self.memory.write_bytes(ptr, b"zh\0");
         ptr
     }
 
@@ -4545,8 +4566,7 @@ impl VxpMachine {
             // vm_get_language_ssc() -> "zh" as a narrow string. The language
             // code is a platform property, not guest data.
             "vm_get_language_ssc" => {
-                let ptr = self.api_scratch();
-                let _ = self.memory.write_bytes(ptr, b"zh\0");
+                let ptr = self.publish_language_code();
                 self.cpu.regs[0] = ptr;
                 self.cpu.set_pc(self.cpu.regs[14]);
                 return ApiDispatch::Continue;
@@ -4969,6 +4989,25 @@ impl VxpMachine {
                 self.cpu.set_pc(self.cpu.regs[14]);
                 return ApiDispatch::Continue;
             }
+            // ---- Narrow-string helpers -----------------------------
+            // vm_lower_case(str) / vm_upper_case(str): rewrite the string in
+            // place and return it. They run over narrow (UTF-8/GBK) text, so
+            // only ASCII letters change; other bytes are copied untouched.
+            "vm_lower_case" | "vm_upper_case" => {
+                let lower = name == "vm_lower_case";
+                let mut bytes = self.read_guest_bytes(call.r0, 512);
+                for byte in bytes.iter_mut() {
+                    *byte = if lower {
+                        byte.to_ascii_lowercase()
+                    } else {
+                        byte.to_ascii_uppercase()
+                    };
+                }
+                let _ = self.memory.write_bytes(call.r0, &bytes);
+                self.cpu.regs[0] = call.r0;
+                self.cpu.set_pc(self.cpu.regs[14]);
+                return ApiDispatch::Continue;
+            }
             // ---- Wide-string helpers -------------------------------
             // vm_wstrncpy(dst, src, n) / vm_safe_wstrcpy(dst, src, n):
             // copy at most `n` units and always terminate.
@@ -5257,11 +5296,13 @@ impl VxpMachine {
                 self.cpu.set_pc(self.cpu.regs[14]);
                 return ApiDispatch::Continue;
             }
-            // Language id for the GMobi runtime. vm_language_t only defines
-            // ENGLISH = 0 in vmchset.h, which is also what vm_get_language
-            // reports, so the two stay consistent.
+            // Language code for the GMobi runtime, as a NUL-terminated
+            // narrow string. Titles copy the result straight into a buffer
+            // (`strcpy(buf, vm_get_gmobi_language())`), so an integer id here
+            // reads the first byte of address 0 and faults.
             "vm_get_gmobi_language" => {
-                self.cpu.regs[0] = 0;
+                let ptr = self.publish_language_code();
+                self.cpu.regs[0] = ptr;
                 self.cpu.set_pc(self.cpu.regs[14]);
                 return ApiDispatch::Continue;
             }
