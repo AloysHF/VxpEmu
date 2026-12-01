@@ -16,6 +16,15 @@ use crate::vfs::Vfs;
 
 /// Frames advanced per second; both frontends pace the guest clock by this.
 pub const FRAME_RATE: u32 = 30;
+
+/// Charset ids of the runtime's `vm_chset_convert`, in its own numbering.
+/// They are recovered from the pairs titles ask for: the UTF-8 language
+/// files the Nokia builds ship are converted to UCS-2 before drawing, and
+/// the GB2312 pair belongs to the older narrow renderer.
+const CHSET_GB2312: u32 = 25;
+const CHSET_UTF8: u32 = 37;
+const CHSET_UCS2: u32 = 38;
+
 /// Guest instructions per frame budget; a stuck title stops on the halt
 /// reason instead of hanging the frontend.
 pub const INSTRUCTIONS_PER_FRAME: u64 = 2_000_000;
@@ -467,6 +476,13 @@ fn draw_text_on(
 ) {
     let mut cx = x;
     for ch in text.chars() {
+        // Control characters carry no ink. The bundled font draws the
+        // Unicode "control picture" boxes for them, so a title that leaves
+        // the line ending of its string table in place would get a `CRLF`
+        // stamp in the middle of its menu.
+        if ch.is_control() {
+            continue;
+        }
         let Some(glyph) = unifont::get_glyph(ch).or_else(|| unifont::get_glyph('?')) else {
             continue;
         };
@@ -1473,6 +1489,68 @@ impl VxpMachine {
             || self.memory.write8(dst + out.len() as u32, 0).is_err()
         {
             return ERR_PARAM;
+        }
+        0
+    }
+
+    /// Decode a NUL-terminated guest string in the charset `id`.
+    fn decode_chset(&self, id: u32, src: u32, max: usize) -> Option<String> {
+        match id {
+            CHSET_UTF8 => Some(self.read_guest_cstr(src, max)),
+            CHSET_UCS2 => Some(self.read_guest_ucs2_path(src, max / 2)),
+            CHSET_GB2312 => {
+                let bytes = self.read_guest_bytes(src, max);
+                let (text, _, _) = encoding_rs::GBK.decode(&bytes);
+                Some(text.into_owned())
+            }
+            _ => None,
+        }
+    }
+
+    /// Encode `text` into `dst` in the charset `id`, NUL-terminating it and
+    /// never splitting a multi-byte sequence at the size limit.
+    fn encode_chset(&mut self, id: u32, dst: u32, size: u32, text: &str) -> u32 {
+        if dst == 0 || size == 0 {
+            return u32::MAX;
+        }
+        let cap = size as usize;
+        let mut out: Vec<u8> = Vec::new();
+        match id {
+            CHSET_UCS2 => {
+                for unit in text.encode_utf16() {
+                    if out.len() + 4 > cap {
+                        break;
+                    }
+                    out.extend_from_slice(&unit.to_le_bytes());
+                }
+                out.extend_from_slice(&[0, 0]);
+            }
+            CHSET_UTF8 => {
+                for ch in text.chars() {
+                    let mut buf = [0u8; 4];
+                    let bytes = ch.encode_utf8(&mut buf).as_bytes();
+                    if out.len() + bytes.len() + 1 > cap {
+                        break;
+                    }
+                    out.extend_from_slice(bytes);
+                }
+                out.push(0);
+            }
+            CHSET_GB2312 => {
+                for ch in text.chars() {
+                    let single = ch.to_string();
+                    let (bytes, _, _) = encoding_rs::GBK.encode(&single);
+                    if out.len() + bytes.len() + 1 > cap {
+                        break;
+                    }
+                    out.extend_from_slice(&bytes);
+                }
+                out.push(0);
+            }
+            _ => return u32::MAX,
+        }
+        if self.memory.write_bytes(dst, &out).is_err() {
+            return u32::MAX;
         }
         0
     }
@@ -2623,21 +2701,25 @@ impl VxpMachine {
                 self.cpu.set_pc(self.cpu.regs[14]);
                 return ApiDispatch::Continue;
             }
-            // vm_chset_convert(src_type, dst_type, src, dst, dst_size).
-            // Only the GB2312 <-> UCS-2 pairs the runtime itself provides
-            // are wired; anything else reports a parameter error.
+            // vm_chset_convert(from_chset, to_chset, const char *src,
+            // char *dst, VMINT dst_size). The charset ids are the runtime's
+            // own numbering, recovered from the pairs titles actually ask
+            // for; an unknown pair reports a parameter error rather than
+            // silently producing text in the wrong encoding.
             "vm_chset_convert" => {
-                let src_type = call.r1;
-                let dst_type = self.stack_word(2).unwrap_or(0);
-                let src = self.stack_word(3).unwrap_or(0);
-                let dst = self.stack_word(4).unwrap_or(0);
-                let dst_size = self.stack_word(5).unwrap_or(0);
-                let value = match (src_type, dst_type) {
-                    (37, 25) | (38, 25) => {
-                        // UCS2/UTF16LE -> GB2312
-                        self.ucs2_to_narrow(dst, dst_size, src, false)
-                    }
-                    _ => u32::MAX,
+                let from = call.r0;
+                let to = call.r1;
+                let src = call.r2;
+                let dst = call.r3;
+                let dst_size = self.stack_word(0).unwrap_or(0);
+                log::trace!(
+                    "chset_convert {from} -> {to} src={src:#010x} dst={dst:#010x} \
+                     size={dst_size} head={:02x?}",
+                    self.read_guest_bytes(src, 24)
+                );
+                let value = match self.decode_chset(from, src, 4096) {
+                    Some(text) => self.encode_chset(to, dst, dst_size, &text),
+                    None => u32::MAX,
                 };
                 self.cpu.regs[0] = value;
                 self.cpu.set_pc(self.cpu.regs[14]);
@@ -2866,6 +2948,9 @@ impl VxpMachine {
                 let text = self.read_guest_ucs2_path(call.r0, 256);
                 let mut width: u32 = 0;
                 for ch in text.chars() {
+                    if ch.is_control() {
+                        continue;
+                    }
                     if let Some(glyph) = unifont::get_glyph(ch) {
                         width += glyph.get_width() as u32;
                     }
@@ -3052,6 +3137,9 @@ impl VxpMachine {
                 let text = self.read_guest_ucs2_path(call.r0, 256);
                 let mut width: u32 = 0;
                 for ch in text.chars() {
+                    if ch.is_control() {
+                        continue;
+                    }
                     if let Some(glyph) = unifont::get_glyph(ch) {
                         width += glyph.get_width() as u32;
                     }
@@ -3230,6 +3318,10 @@ impl VxpMachine {
                 let y = call.r2 as i16 as u16;
                 let text = self.read_guest_ucs2_path(call.r3, 512);
                 let color = self.global_color;
+                log::trace!(
+                    "textout_to_layer layer={} at ({x}, {y}) color={color:#06x} text={text:?}",
+                    call.r0
+                );
                 if let Some(layer) = self.layers.get_mut(call.r0 as usize) {
                     draw_text_on(&mut layer.buffer, layer.w, layer.h, &text, x, y, color);
                 }
