@@ -56,18 +56,35 @@ Screen / Keypad / Vfs state   → frontends present one frame per tick
 - The core stays platform-independent and drivable headlessly; windows,
   audio devices, and libretro details live in the frontends only
 - Both frontends advance the guest clock at 30 frames per second
+- Thumb load-multiple instructions retain the loaded value of the base
+  register when the register is also a destination.
 - The guest receives CREATE and its initial PAINT after callback
   registration. Key and pen transitions wait when a callback spans multiple
   frames. Paint-driven titles can receive a follow-up PAINT after their
   callback returns. Active guest timers drive their own redraws.
 - Layer flushes present the selected canvases in guest-supplied order.
+  Flattening merges the selected overlays into the active layer and
+  releases merged layers from the top of the layer stack.
   Image draws and direct pixel access share the same RGB565 backing store
   on guest-owned layers. Legacy apps can draw through an implicit primary
-  canvas before they create a screen layer.
+  canvas before they create a screen layer. A resource-ID blit calls the
+  guest's registered provider for the encoded bitmap. Direct-draw tiling
+  reuses the regular canvas blitter. Right-angle rotation of a canvas's
+  first frame preserves color-key transparency.
 - For fixed-address ELF images, the loader places the boot block and heap
   after the highest mapped segment address, including zero-initialized
   storage. The core provides at least 8 MiB of guest RAM for game assets
-  and decode buffers.
+  and decode buffers. `vm_get_malloc_stat` returns a guest-readable record
+  for the total, used, and free bytes in the current heap.
+- `vm_create_service` reports that the handset daemon is unavailable, so
+  guests can use their own fallback paths.
+- System and removable drive queries return the character values `c` and
+  `e` for guest path construction. `vm_safe_wstrcpy` accepts its capacity
+  in 16-bit units and returns the number of units copied.
+- The emulator runs one guest package at a time. The application manager
+  reports an empty installed-package list.
+- Opening a new file in a creation mode creates the empty file immediately.
+  A read before the first write returns end-of-file.
 - Error handling uses `thiserror` enums in the core and `anyhow` at the
   frontend boundaries
 - Unsupported `vm_` calls and unimplemented encodings are logged and reported

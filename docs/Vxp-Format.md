@@ -37,6 +37,10 @@ the load bias. The C++/EH runtime imports
 resolve to no-op `BX LR` thunks; any other undefined dynamic symbol is a
 hard error rather than a null pointer.
 
+VRE images with static-base-relative writable data reserve the adjoining
+BSS in the same writable block, including when its section address is
+above the code's link base. The guest heap starts after that block.
+
 ## Tag block
 
 Regular and ELF `.vxp` packages carry a tag block of `id: u32`,
@@ -51,6 +55,7 @@ far —
 |----|---------|------------------|
 | `0x01` | device/IMS string | UCS-2 text |
 | `0x04` | application name | UCS-2 or ASCII text, NUL-terminated |
+| `0x05` | application version | raw version payload |
 | `0x0F` | RAM requirement | u32 KiB (e.g. 500, 1024) |
 | `0x12` | numeric service string | ASCII digits |
 
@@ -58,6 +63,10 @@ String payloads are UCS-2-LE on the vast majority of packages (the
 platform default encoding); pure-ASCII payloads are legal in GB18030 as
 well, and VxpEmu sniffs the encoding by the position of NUL bytes rather
 than trusting a charset flag.
+
+`vm_get_vm_tag` reads the application version from the requested virtual
+file. With no destination buffer, it reports the number of bytes required.
+With a buffer, it copies the raw tag payload.
 
 ## Compressed layout
 
@@ -93,9 +102,22 @@ clips, and localized strings addressed by resource ids from the code —
 as an ELF section in regular packages and as the dedicated resource part
 of compressed packages.
 
+An ELF resource directory can point to file-absolute assets beyond the
+declared `.vm_res` section. The directory scan is bounded by the section
+and the asset reads are bounded by the file.
+
+Named offset lookups return absolute file offsets suitable for file seeks.
+`vm_resource_get_data` accepts offsets in the resource directory's own
+convention and translates offsets relative to `.vm_res` before reading
+the package bytes. Individual asset reads expose the encoded data directly,
+with a zero-byte prefix reported by `vm_get_res_header`.
+
 The guest can reopen the running package through the virtual path returned
 by `vm_get_exec_filename`. That path includes the `.vxp` or `.axf` suffix
 and addresses the original file bytes used for seeking to resource offsets.
+Appending `.res` to that path opens a separate view of the embedded
+resource directory when a companion file is absent. Its directory offsets
+are relative to the start of the resource file.
 
 ## Companion files
 

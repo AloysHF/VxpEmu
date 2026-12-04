@@ -1539,7 +1539,7 @@ impl Cpu {
             return Ok(advance | 1);
         }
 
-        // STM / LDM with writeback.
+        // STM / LDM. A load of the base register suppresses writeback.
         if bits & 0xF000 == 0xC000 {
             let load = bits & 0x0800 != 0;
             let rn = ((bits >> 8) & 7) as usize;
@@ -1556,7 +1556,9 @@ impl Cpu {
                 }
                 addr = addr.wrapping_add(4);
             }
-            self.regs[rn] = addr;
+            if !load || list & (1 << rn) == 0 {
+                self.regs[rn] = addr;
+            }
             return Ok(advance | 1);
         }
 
@@ -1953,6 +1955,19 @@ mod tests {
         assert!(matches!(outcome, StepOutcome::Ran));
         assert_eq!(cpu.regs[3], u32::MAX);
         assert_eq!(cpu.cpsr & cpsr::NZCV, cpsr::N);
+    }
+
+    #[test]
+    fn thumb_ldm_preserves_the_loaded_base_when_it_is_in_the_list() {
+        let base = CODE + 0x100;
+        let (cpu, _, outcome) = run_thumb(0xc903, |cpu, memory| {
+            cpu.regs[1] = base;
+            memory.write32(base, 0x65).unwrap();
+            memory.write32(base + 4, CODE + 0x200).unwrap();
+        });
+        assert!(matches!(outcome, StepOutcome::Ran));
+        assert_eq!(cpu.regs[0], 0x65);
+        assert_eq!(cpu.regs[1], CODE + 0x200);
     }
 
     #[test]

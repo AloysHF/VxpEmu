@@ -154,6 +154,11 @@ impl Vfs {
         self.files.insert(key, data);
     }
 
+    /// Publish generated firmware data without writing to the host save folder.
+    pub(crate) fn insert_virtual(&mut self, path: &str, data: Vec<u8>) {
+        self.files.insert(Self::normalize(path), data);
+    }
+
     /// Publish `data` under `path` and under every extra name in `names`.
     ///
     /// The aliases follow the primary entry, so a later write to `path` is

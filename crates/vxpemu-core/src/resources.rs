@@ -96,9 +96,10 @@ impl Resources {
                 offset = offset.saturating_add(base);
                 relative = true;
             }
-            // A record that points outside the package invalidates the table
-            // from here on: the next name would be read out of asset bytes.
-            if offset < base || offset.saturating_add(length) > end as u32 {
+            // Absolute offsets can point at assets appended to the package
+            // without increasing the original ELF section size.
+            let data_end = if relative { end } else { image.len() };
+            if offset < base || offset as u64 + length as u64 > data_end as u64 {
                 break;
             }
             resources.entries.push(Resource {
@@ -159,6 +160,55 @@ impl Resources {
         let start = entry.offset as usize;
         let end = start.checked_add(entry.size as usize)?;
         image.get(start..end)
+    }
+
+    /// Convert offsets exposed by the guest resource APIs to file offsets.
+    pub(crate) fn offset_bias(&self, image: &[u8]) -> u32 {
+        let Some(first) = self.entries.first() else {
+            return 0;
+        };
+        let stored = image.get(self.base as usize..).and_then(|directory| {
+            let end = directory.iter().take(MAX_NAME + 1).position(|&b| b == 0)?;
+            Some(u32::from_le_bytes(
+                *directory.get(end + 1..)?.first_chunk()?,
+            ))
+        });
+        match stored {
+            Some(offset) if offset.checked_add(self.base) == Some(first.offset) => self.base,
+            _ => 0,
+        }
+    }
+
+    /// Expose the embedded directory as a separate file starting at offset zero.
+    pub(crate) fn standalone_archive(&self, image: &[u8]) -> Option<Vec<u8>> {
+        let data_end = self
+            .entries
+            .iter()
+            .map(|entry| entry.offset as usize + entry.size as usize)
+            .max()?;
+        let base = self.base as usize;
+        let end = data_end.max(base + self.size as usize);
+        let mut archive = image.get(base..end)?.to_vec();
+        let mut pos = 0;
+        for entry in &self.entries {
+            let name_len = archive.get(pos..)?.iter().position(|&byte| byte == 0)?;
+            pos += name_len + 1;
+            let offset = entry.offset.checked_sub(self.base)?;
+            archive
+                .get_mut(pos..pos + 4)?
+                .copy_from_slice(&offset.to_le_bytes());
+            pos += 8;
+        }
+        // End the directory where the validated entries stopped.
+        if self
+            .entries
+            .iter()
+            .any(|entry| entry.offset as usize <= base + pos)
+        {
+            return None;
+        }
+        *archive.get_mut(pos)? = 0;
+        Some(archive)
     }
 
     /// Parsed records in table order.
@@ -348,6 +398,16 @@ mod tests {
         assert_eq!(resources.len(), 2);
         assert_eq!(resources.data(&image, "logo.png"), Some(&b"PNGDATA"[..]));
         assert_eq!(resources.data(&image, "bg.mid"), Some(&b"MIDI"[..]));
+    }
+
+    #[test]
+    fn reads_file_absolute_assets_appended_beyond_the_resource_section() {
+        let assets = [("logo.png", &b"PNG"[..]), ("append.gif", &b"GIF89a"[..])];
+        let image = package(&[0; 64], false, &assets);
+        let section_size = image.len() - 64 - assets[1].1.len();
+        let resources = Resources::parse(&image, 64, section_size as u32);
+        assert_eq!(resources.data(&image, "logo.png"), Some(&b"PNG"[..]));
+        assert_eq!(resources.data(&image, "append.gif"), Some(&b"GIF89a"[..]));
     }
 
     #[test]

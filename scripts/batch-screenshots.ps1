@@ -107,6 +107,11 @@ $recipes = @{
         Tap = @("40:120:160", "75:24:304", "110:228:304", "145:120:160", "175:120:160")
     }
     "N.O.V.A.3 240x320" = @{ Frames = 300; Press = @() }
+    "神奇蜘蛛侠(1) The Amazing Spider-Man (1)" = @{
+        Frames = 900
+        Press = @("30:lsk", "60:lsk", "90:ok", "120:ok", "150:lsk", "180:ok", "260:ok", "340:lsk", "420:ok", "455:down", "470:ok", "595:5", "625:right", "645:ok", "685:right", "720:up")
+        Tap = @("210:120:160", "300:120:208", "380:120:160")
+    }
 
     # The six-press bring-up stops before these titles reach a better screen,
     # or faults inside the guest. Keep their idle 200-frame capture instead.

@@ -351,7 +351,47 @@ fn vre_layout(sections: &[Section], entry: u32) -> (Option<u32>, Option<u32>) {
     if !relocatable || text_end <= entry {
         return (None, None);
     }
+    // A large SB-relative initialized section can put its BSS above the
+    // executable's link base. The adjoining BSS still belongs to RW.
+    for section in sections {
+        if section.kind == SHT_NOBITS
+            && section.is_alloc()
+            && section.is_writable()
+            && section.addr == rw_end
+        {
+            rw_end = section.end();
+        }
+    }
     (Some(text_end), Some(rw_end))
+}
+
+#[cfg(test)]
+#[test]
+fn vre_bss_after_large_static_data_stays_in_the_writable_block() {
+    let sections = [
+        Section {
+            kind: SHT_PROGBITS,
+            flags: 6,
+            addr: 0x8000,
+            offset: 0x34,
+            size: 0x5000,
+        },
+        Section {
+            kind: SHT_PROGBITS,
+            flags: 3,
+            addr: 0,
+            offset: 0x5034,
+            size: 0x10000,
+        },
+        Section {
+            kind: SHT_NOBITS,
+            flags: 3,
+            addr: 0x10000,
+            offset: 0x15034,
+            size: 0x1000,
+        },
+    ];
+    assert_eq!(vre_layout(&sections, 0x8000), (Some(0xd000), Some(0x11000)));
 }
 
 /// Find the RW-relative slot where the platform must publish the

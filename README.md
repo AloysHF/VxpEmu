@@ -58,12 +58,14 @@ VxpEmu uses the `vxpemu` command, crates and libretro core identifiers.
   (layers, fillrect, drawtext with embedded CJK glyphs, string metrics)
 - **Event loop** — CREATE and PAINT at startup, with keypad transitions
   and periodic guest timers during execution
-- **Rendering** — RGB565 layers, transparent image blits, canvas-backed
-  layers, and headless PNG capture of the presented frame
+- **Rendering** — RGB565 layer composition, transparent and tiled image
+  blits, right-angle canvas rotation, legacy resource-ID drawing, and
+  headless PNG capture of the presented frame
 - **Feature-phone screen model** — 240×320 by default, with both frontends
   reading resolution hints such as `480x800` from the package path
 - **Package resources** — lookup of images, strings, and other assets in
-  ELF and compressed packages through the resource bridge
+  ELF and compressed packages, including file-based resource archives and
+  both file-relative and resource-section-relative offsets
 - **Guest file system** — drive-letter paths over in-memory storage,
   including the executable path used by file-based resource loaders
 - **Standalone frontend** — the `vxpemu` binary opens a scaled minifb window

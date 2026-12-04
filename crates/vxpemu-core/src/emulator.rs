@@ -172,10 +172,6 @@ const TRANSPARENT_KEY: u16 = 0xF81F;
 /// Distance from a canvas pointer to its first pixel, per `vmgraph.h`.
 const VM_CANVAS_DATA_OFFSET: u32 = 32;
 
-/// Bytes the firmware puts in front of a loaded asset block, reported by
-/// `vm_get_res_header`.
-const VM_RESOURCE_HEADER_SIZE: u32 = 8;
-
 /// Buffers below this value are layer handles rather than guest pointers:
 /// layer 0 is also the "screen" value the blitter accepts, and real guest
 /// canvases never live in the first 4 KiB of RAM.
@@ -312,18 +308,6 @@ fn apply_dynamic_relocations(
         }
     }
     Ok(())
-}
-
-/// A blit request: destination rectangle plus source rectangle.
-struct BlitArea {
-    dst: usize,
-    dx: i32,
-    dy: i32,
-    w: u16,
-    h: u16,
-    src: u32,
-    sx: i32,
-    sy: i32,
 }
 
 /// A drawable RGB565 surface: pixel buffer plus bounds.
@@ -624,8 +608,8 @@ pub struct VxpMachine {
     /// samples are produced on this host, so the slot only records what the
     /// guest asked to be called.
     sensor_handler: Option<u32>,
-    /// Next daemon-service handle handed out by `vm_create_service`.
-    next_service_id: u32,
+    /// Number of daemon-service requests made by the guest.
+    service_requests: u32,
     /// Guest timers, keyed by a stable handle.
     timers: Vec<GuestTimer>,
     /// Next timer handle. Handles are never reused so a stale `delete` on an
@@ -1072,7 +1056,7 @@ impl VxpMachine {
             keyboard_handler: None,
             pen_handler: None,
             sensor_handler: None,
-            next_service_id: 0,
+            service_requests: 0,
             create_sent: false,
             initial_paint_sent: false,
             paint_active: false,
@@ -1487,6 +1471,16 @@ impl VxpMachine {
         from_instructions.max(from_frames) as u32
     }
 
+    fn sync_layer_pixels(memory: &Memory, layer: &mut Layer) {
+        if layer.guest_buf_used && layer.guest_buf != 0 {
+            let mut bytes = vec![0; layer.buffer.len() * 2];
+            memory.read_bytes(layer.guest_buf, &mut bytes);
+            for (slot, chunk) in layer.buffer.iter_mut().zip(bytes.as_chunks::<2>().0) {
+                *slot = u16::from_le_bytes(*chunk);
+            }
+        }
+    }
+
     /// Read back every guest-owned canvas and compose the layers onto the
     /// screen framebuffer.
     ///
@@ -1496,15 +1490,7 @@ impl VxpMachine {
     /// flush composes every layer in creation order.
     fn flush_guest_canvases(&mut self, handles: Option<&[usize]>) {
         for layer in &mut self.layers {
-            if layer.guest_buf_used && layer.guest_buf != 0 {
-                let bytes = usize::from(layer.w) * usize::from(layer.h) * 2;
-                let mut tmp = vec![0u8; bytes];
-                self.memory.read_bytes(layer.guest_buf, &mut tmp);
-                #[allow(clippy::chunks_exact_to_as_chunks)]
-                for (slot, chunk) in layer.buffer.iter_mut().zip(tmp.chunks_exact(2)) {
-                    *slot = u16::from_le_bytes([chunk[0], chunk[1]]);
-                }
-            }
+            Self::sync_layer_pixels(&self.memory, layer);
         }
         if log::log_enabled!(log::Level::Debug) {
             for (index, layer) in self.layers.iter().enumerate() {
@@ -1800,10 +1786,11 @@ impl VxpMachine {
     /// Next 256-byte string slot inside the API scratch block.
     fn next_api_string_slot(&mut self) -> u32 {
         const SLOT_SIZE: u32 = 256;
-        let slots = API_SCRATCH_SIZE / SLOT_SIZE;
+        // The first slot holds the persistent heap statistics record.
+        let slots = API_SCRATCH_SIZE / SLOT_SIZE - 1;
         let slot = self.api_string_slot % slots;
         self.api_string_slot = (self.api_string_slot + 1) % slots;
-        self.api_scratch() + slot * SLOT_SIZE
+        self.api_scratch() + (slot + 1) * SLOT_SIZE
     }
 
     /// Reserve `bytes` of guest-visible RAM for an RGB565 canvas.
@@ -2131,6 +2118,64 @@ impl VxpMachine {
         true
     }
 
+    fn legacy_image_resource(&mut self, id: u32) -> Result<(u32, u32), HaltReason> {
+        let saved_cpu = self.cpu.clone();
+        let len_ptr = saved_cpu.regs[13].wrapping_sub(8);
+        if self.memory.write32(len_ptr, 0).is_err() {
+            return Ok((0, 0));
+        }
+        let provider = std::mem::take(&mut self.res_provider);
+        self.cpu.set_pc(provider);
+        self.cpu.regs[0] = id;
+        self.cpu.regs[1] = len_ptr;
+        self.cpu.regs[13] = len_ptr;
+        self.cpu.regs[14] = IDLE_ADDR;
+
+        let result = self.run_resource_provider(len_ptr);
+        let instructions = self.cpu.instructions;
+        self.cpu = saved_cpu;
+        self.cpu.instructions = instructions;
+        if self.res_provider == 0 {
+            self.res_provider = provider;
+        }
+        result
+    }
+
+    fn run_resource_provider(&mut self, len_ptr: u32) -> Result<(u32, u32), HaltReason> {
+        for _ in 0..INSTRUCTIONS_PER_FRAME {
+            match self.cpu.step(&mut self.memory) {
+                StepOutcome::Ran => {}
+                StepOutcome::Idle => {
+                    return Ok((self.cpu.regs[0], self.memory.read32(len_ptr).unwrap_or(0)));
+                }
+                StepOutcome::Api(call) => {
+                    if let ApiDispatch::Halt(reason) = self.dispatch_api(call) {
+                        return Err(reason);
+                    }
+                }
+                StepOutcome::Unimplemented {
+                    pc,
+                    instruction,
+                    reason,
+                } => {
+                    return Err(HaltReason::Unimplemented {
+                        pc,
+                        instruction,
+                        reason: reason.to_owned(),
+                    });
+                }
+                StepOutcome::Fault(fault) => {
+                    return Err(HaltReason::Fault {
+                        addr: fault.addr,
+                        kind: fault.kind.to_owned(),
+                    });
+                }
+            }
+        }
+        warn!("legacy resource provider did not return within its instruction budget");
+        Ok((0, 0))
+    }
+
     /// Reserve guest RAM for `header` bytes of metadata followed by `body`,
     /// and copy `body` in. Returns the block address.
     fn publish_block(&mut self, header: u32, body: &[u8]) -> Option<u32> {
@@ -2184,16 +2229,19 @@ impl VxpMachine {
     /// guest means by a bare asset name; the file argument of the
     /// `*_from_file` family is usually its own package path, which is not on
     /// the emulated file system at all.
-    fn resource_lookup_entry(&self, file: &str, name: &str) -> Option<crate::resources::Resource> {
+    fn resource_lookup_offset(&self, file: &str, name: &str) -> Option<u32> {
         if let Some(entry) = self.package.resources.get(name) {
-            return Some(entry.clone());
+            return Some(entry.offset);
         }
         if file.is_empty() {
             return None;
         }
         let bytes = self.container_bytes(file)?;
-        let resources = crate::resources::Resources::locate(&bytes)?;
-        resources.get(name).cloned()
+        Some(
+            crate::resources::Resources::locate(&bytes)?
+                .get(name)?
+                .offset,
+        )
     }
 
     /// Bytes of the resource container `file`.
@@ -2611,6 +2659,44 @@ impl VxpMachine {
         }
     }
 
+    /// Draw the first frame of a known canvas at a clockwise right angle.
+    fn rotate_blt(&mut self, dst: u32, x: i32, y: i32, src: u32, degrees: u32) {
+        let Some((src_ptr, src_w, src_h)) = self.surface_extent(src) else {
+            return;
+        };
+        let Some((dst_ptr, dst_w, dst_h)) = self.surface_extent(dst) else {
+            return;
+        };
+        let transparent = self
+            .images
+            .iter()
+            .find(|image| image.canvas + VM_CANVAS_DATA_OFFSET == src_ptr)
+            .map(|image| image.transparent);
+        let (width, height) = match degrees {
+            90 | 270 => (src_h, src_w),
+            _ => (src_w, src_h),
+        };
+        let mut source = vec![0; src_w as usize * src_h as usize * 2];
+        self.memory.read_bytes(src_ptr, &mut source);
+        for py in y.max(0)..y.saturating_add(height).min(dst_h) {
+            for px in x.max(0)..x.saturating_add(width).min(dst_w) {
+                let (dx, dy) = (px - x, py - y);
+                let (sx, sy) = match degrees {
+                    90 => (dy, src_h - dx - 1),
+                    180 => (src_w - dx - 1, src_h - dy - 1),
+                    270 => (src_w - dy - 1, dx),
+                    _ => (dx, dy),
+                };
+                let src_index = (sy as usize * src_w as usize + sx as usize) * 2;
+                let color = u16::from_le_bytes([source[src_index], source[src_index + 1]]);
+                if Some(color) != transparent {
+                    let dst_index = (py as u32 * dst_w as u32 + px as u32) * 2;
+                    let _ = self.memory.write16(dst_ptr + dst_index, color);
+                }
+            }
+        }
+    }
+
     /// Copy the `width` x `height` rectangle at the top-left of `src` onto
     /// `dst` at `(dx, dy)` flipped left-to-right.
     ///
@@ -2662,49 +2748,49 @@ impl VxpMachine {
         }
     }
 
-    /// Copy a rectangle from a source layer or image onto a destination
-    /// layer, colour-keying the transparent marker.
-    fn blit(&mut self, area: BlitArea) {
-        // Resolve the source into an owned pixel copy so the destination
-        // borrow stays simple.
-        let source = self
-            .layers
-            .get(area.src as usize)
-            .map(|layer| (layer.w, layer.h, layer.buffer.clone()))
-            .or_else(|| {
-                self.image_by_canvas(area.src)
-                    .map(|image| (image.width, image.height, image.pixels.clone()))
-            });
-        let Some((sw, sh, pixels)) = source else {
-            return;
-        };
-        let Some(layer) = self.layers.get_mut(area.dst) else {
-            return;
-        };
-        let mut canvas = CanvasMut {
-            buffer: &mut layer.buffer,
-            width: layer.w,
-            height: layer.h,
-        };
-        let width = area.w.min(sw);
-        let height = area.h.min(sh);
-        for row in 0..height {
-            let py = area.dy + i32::from(row);
-            let syy = area.sy + i32::from(row);
-            if py < 0 || syy < 0 || syy >= i32::from(sh) {
-                continue;
+    /// Merge layers in draw order and release merged layers at the top of the stack.
+    fn flatten_layers(&mut self, handles: &[usize]) {
+        let active = self.active_layer;
+        Self::sync_layer_pixels(&self.memory, &mut self.layers[active]);
+        for index in handles.iter().copied().filter(|&index| index != active) {
+            let source = &mut self.layers[index];
+            Self::sync_layer_pixels(&self.memory, source);
+            let (src_x, src_y, src_w) = (source.x, source.y, usize::from(source.w));
+            let key = u16::try_from(source.transparent_color).ok();
+            let pixels = source.buffer.clone();
+            let layer = &mut self.layers[active];
+            let dx = i32::from(src_x) - i32::from(layer.x);
+            let dy = i32::from(src_y) - i32::from(layer.y);
+            let mut canvas = CanvasMut {
+                width: layer.w,
+                height: layer.h,
+                buffer: &mut layer.buffer,
+            };
+            for (row, line) in pixels.chunks(src_w).enumerate() {
+                for (col, &color) in line.iter().enumerate() {
+                    if Some(color) != key {
+                        canvas.put(dx + col as i32, dy + row as i32, color);
+                    }
+                }
             }
-            for col in 0..width {
-                let px = area.dx + i32::from(col);
-                let sxx = area.sx + i32::from(col);
-                if px < 0 || sxx < 0 || sxx >= i32::from(sw) {
-                    continue;
-                }
-                let value = pixels[syy as usize * usize::from(sw) + sxx as usize];
-                if value == TRANSPARENT_KEY {
-                    continue;
-                }
-                canvas.put(px, py, value);
+        }
+        let layer = &self.layers[active];
+        if layer.guest_buf_used && layer.guest_buf != 0 {
+            let pixels: Vec<u8> = layer
+                .buffer
+                .iter()
+                .flat_map(|pixel| pixel.to_le_bytes())
+                .collect();
+            let _ = self.memory.write_bytes(layer.guest_buf, &pixels);
+        }
+        while self.layers.len() > active + 1 && handles.contains(&(self.layers.len() - 1)) {
+            let layer = self.layers.pop().expect("a merged layer is present");
+            if self.image_surface_extent(layer.guest_buf).is_none()
+                && self.guest_free(layer.guest_buf)
+            {
+                let _ = self
+                    .memory
+                    .write_bytes(layer.guest_buf, &vec![0; layer.buffer.len() * 2]);
             }
         }
     }
@@ -3148,6 +3234,18 @@ impl VxpMachine {
             "vm_file_open" => {
                 let path = self.read_guest_path(call.r0, 260);
                 let mode = call.r1;
+                if !self.vfs.exists(&path) && path.to_ascii_lowercase().ends_with(".res") {
+                    let archive_name = Self::exec_filename(&self.package) + ".res";
+                    if self.vfs.debug_key(&path) == self.vfs.debug_key(&archive_name) {
+                        if let Some(data) = self
+                            .package
+                            .resources
+                            .standalone_archive(self.package.resource_bytes())
+                        {
+                            self.vfs.insert_virtual(&path, data);
+                        }
+                    }
+                }
                 let exists = self.vfs.exists(&path);
                 log::trace!(
                     "file_open path={:?} mode={} exists={} key={:?}",
@@ -3156,15 +3254,13 @@ impl VxpMachine {
                     exists,
                     self.vfs.debug_key(&path)
                 );
-                let handle = if exists {
-                    let id = self.next_handle;
-                    self.next_handle += 1;
-                    self.handles.insert(id, OpenFile { path, pos: 0 });
-                    id
-                } else if mode & 1 != 0 {
+                let handle = if !exists && mode & 1 != 0 {
                     // Read-only open of a missing file fails.
                     u32::MAX
                 } else {
+                    if !exists {
+                        self.vfs.write(&path, Vec::new());
+                    }
                     let id = self.next_handle;
                     self.next_handle += 1;
                     self.handles.insert(id, OpenFile { path, pos: 0 });
@@ -3687,17 +3783,14 @@ impl VxpMachine {
             // answers 'e' for the removable card and 'c' for the phone's own
             // storage; the letters are what the guest folds into its path
             // templates, so they are not interchangeable with 'A'/'C'.
-            // vm_get_removeable_driver() / vm_get_system_driver() return the
-            // *path* of the drive as a `VMWSTR` — titles concatenate the
-            // result with their own file names. Returning the bare drive
-            // letter made every one of them dereference `0x65`.
+            // The SDK returns a drive letter. The guest builds the path.
             "vm_get_removeable_driver" | "vm_get_removable_driver" => {
-                self.cpu.regs[0] = self.publish_wide_string("e:\\");
+                self.cpu.regs[0] = u32::from(b'e');
                 self.cpu.set_pc(self.cpu.regs[14]);
                 return ApiDispatch::Continue;
             }
             "vm_get_system_driver" => {
-                self.cpu.regs[0] = self.publish_wide_string("c:\\");
+                self.cpu.regs[0] = u32::from(b'c');
                 self.cpu.set_pc(self.cpu.regs[14]);
                 return ApiDispatch::Continue;
             }
@@ -3786,40 +3879,28 @@ impl VxpMachine {
                 self.cpu.set_pc(self.cpu.regs[14]);
                 return ApiDispatch::Continue;
             }
-            // vm_graphic_flatten_layer(VMINT* handles, VMINT count) -> 0
-            // composites the listed layers onto the last one in the list,
-            // bottom first. The handles stay allocated: layer ids are indices
-            // here, so releasing them would renumber layers the guest still
-            // holds.
+            // vm_graphic_flatten_layer(VMINT* handles, VMINT count) merges
+            // the listed layers into the active layer.
             "vm_graphic_flatten_layer" => {
-                let mut handles = Vec::new();
-                for index in 0..call.r1.min(8) {
-                    if let Ok(handle) = self.memory.read32(call.r0 + index * 4) {
-                        handles.push(handle);
+                let count = call.r1 as usize;
+                let handles = (0..count.min(MAX_LAYERS))
+                    .map(|index| {
+                        let addr = call.r0.checked_add(index as u32 * 4)?;
+                        let handle = self.memory.read32(addr).ok()? as usize;
+                        (handle < self.layers.len()).then_some(handle)
+                    })
+                    .collect::<Option<Vec<_>>>();
+                self.cpu.regs[0] = match handles {
+                    Some(handles)
+                        if count > 0
+                            && count == handles.len()
+                            && self.active_layer < self.layers.len() =>
+                    {
+                        self.flatten_layers(&handles);
+                        0
                     }
-                }
-                let Some(&dst) = handles.last() else {
-                    self.cpu.regs[0] = u32::MAX;
-                    self.cpu.set_pc(self.cpu.regs[14]);
-                    return ApiDispatch::Continue;
+                    _ => u32::MAX,
                 };
-                for &src in &handles[..handles.len() - 1] {
-                    let (w, h) = match self.layers.get(src as usize) {
-                        Some(layer) => (layer.w, layer.h),
-                        None => continue,
-                    };
-                    self.blit(BlitArea {
-                        dst: dst as usize,
-                        dx: 0,
-                        dy: 0,
-                        w,
-                        h,
-                        src,
-                        sx: 0,
-                        sy: 0,
-                    });
-                }
-                self.cpu.regs[0] = 0;
                 self.cpu.set_pc(self.cpu.regs[14]);
                 return ApiDispatch::Continue;
             }
@@ -3896,19 +3977,16 @@ impl VxpMachine {
                 self.cpu.set_pc(self.cpu.regs[14]);
                 return ApiDispatch::Continue;
             }
-            // Preinstalled daemon services (IME, phonebook, DRM, ...). The
-            // package manager owns them on a real phone; here the request is
-            // acknowledged with a valid handle so the title keeps its own
-            // bookkeeping and never treats the service as missing.
+            // No platform daemon is present to create the requested service.
             "vm_create_service" => {
-                self.next_service_id += 1;
+                self.service_requests = self.service_requests.saturating_add(1);
                 log::debug!(
-                    "service created: id={} ({:#x}/{:#x})",
-                    self.next_service_id,
+                    "service request {} unavailable ({:#x}/{:#x})",
+                    self.service_requests,
                     call.r0,
                     call.r1
                 );
-                self.cpu.regs[0] = self.next_service_id;
+                self.cpu.regs[0] = u32::MAX;
                 self.cpu.set_pc(self.cpu.regs[14]);
                 return ApiDispatch::Continue;
             }
@@ -3922,6 +4000,15 @@ impl VxpMachine {
             // answers for an unknown name.
             "vm_appmgr_is_installed" => {
                 self.cpu.regs[0] = 0;
+                self.cpu.set_pc(self.cpu.regs[14]);
+                return ApiDispatch::Continue;
+            }
+            "vm_appmgr_get_installed_list" => {
+                self.cpu.regs[0] = if self.memory.write32(call.r2, 0).is_ok() {
+                    0
+                } else {
+                    u32::MAX
+                };
                 self.cpu.set_pc(self.cpu.regs[14]);
                 return ApiDispatch::Continue;
             }
@@ -4363,22 +4450,18 @@ impl VxpMachine {
                 return ApiDispatch::Continue;
             }
             // vm_get_resource_offset_from_file(VMWSTR file, char* name) ->
-            // image offset of the named asset, or 0 when it is absent. The
-            // guest feeds the offset straight back into
-            // vm_resource_get_data, so it has to address the package image
-            // and not the guest heap.
+            // absolute file offset of the named asset, or 0 when absent.
             "vm_get_resource_offset_from_file" => {
                 let file = self.read_guest_path(call.r0, 260);
                 let name = self.read_guest_cstr(call.r1, 260);
-                let entry = self.resource_lookup_entry(&file, &name);
+                let offset = self.resource_lookup_offset(&file, &name);
                 log::trace!(
                     "resource offset: file={:?} name={:?} -> {:?}",
                     file,
                     name,
-                    entry
+                    offset
                 );
-                let offset = entry.map(|entry| entry.offset).unwrap_or(0);
-                self.cpu.regs[0] = offset;
+                self.cpu.regs[0] = offset.unwrap_or(0);
                 self.cpu.set_pc(self.cpu.regs[14]);
                 return ApiDispatch::Continue;
             }
@@ -4392,8 +4475,8 @@ impl VxpMachine {
                         continue;
                     }
                     let name = self.read_guest_cstr(ptr, 260);
-                    if let Some(entry) = self.resource_lookup_entry("", &name) {
-                        offset = entry.offset;
+                    if let Some(found) = self.resource_lookup_offset("", &name) {
+                        offset = found;
                         break;
                     }
                 }
@@ -4402,9 +4485,13 @@ impl VxpMachine {
                 return ApiDispatch::Continue;
             }
             // vm_resource_get_data(VMUINT8* dst, VMUINT32 offset, VMUINT32
-            // size) -> 0 on success, -1 when the range leaves the image.
+            // size) reads offsets in the resource directory's convention.
             "vm_resource_get_data" => {
-                let start = call.r1 as usize;
+                let start = (call.r1 as usize).saturating_add(
+                    self.package
+                        .resources
+                        .offset_bias(self.package.resource_bytes()) as usize,
+                );
                 let end = start.saturating_add(call.r2 as usize);
                 let copy = self
                     .package
@@ -4419,18 +4506,13 @@ impl VxpMachine {
                 self.cpu.set_pc(self.cpu.regs[14]);
                 return ApiDispatch::Continue;
             }
-            // vm_get_res_header(void) -> size of the per-resource header the
-            // firmware prepends to an asset block (8 bytes in the reference
-            // firmware).
+            // Resource APIs expose the bytes without a private allocation header.
             "vm_get_res_header" => {
-                self.cpu.regs[0] = VM_RESOURCE_HEADER_SIZE;
+                self.cpu.regs[0] = 0;
                 self.cpu.set_pc(self.cpu.regs[14]);
                 return ApiDispatch::Continue;
             }
-            // vm_reg_res_provider(fp) stores the app's own resource getter,
-            // which the firmware consults when a system call needs asset
-            // bytes by id. The playback paths here take bytes directly, so
-            // the pointer is only remembered.
+            // vm_reg_res_provider(fp) installs the guest's asset lookup by id.
             "vm_reg_res_provider" => {
                 self.res_provider = call.r0;
                 self.cpu.regs[0] = 0;
@@ -4614,7 +4696,11 @@ impl VxpMachine {
             // does as well.
             "vm_graphic_load_image" | "vm_dd_load_image" | "vm_graph_load_image" => {
                 let handle = self.load_guest_image_sized(call.r0, call.r1);
-                self.cpu.regs[0] = handle;
+                self.cpu.regs[0] = if handle == 0 && name == "vm_graphic_load_image" {
+                    u32::MAX
+                } else {
+                    handle
+                };
                 self.cpu.set_pc(self.cpu.regs[14]);
                 return ApiDispatch::Continue;
             }
@@ -4638,6 +4724,38 @@ impl VxpMachine {
                 } else {
                     0
                 };
+                self.cpu.set_pc(self.cpu.regs[14]);
+                return ApiDispatch::Continue;
+            }
+            // vm_dd_img_flood(dst, x, y, image, w, h, frame) tiles an image.
+            "vm_dd_img_flood" => {
+                let dst = self.surface_extent(call.r0);
+                let tile = self.image_surface_extent(call.r3);
+                if let (Some((_, dst_w, dst_h)), Some((_, tile_w, tile_h))) = (dst, tile) {
+                    let (dx, dy) = (call.r1 as i32, call.r2 as i32);
+                    let right = dx
+                        .saturating_add(self.stack_word(0).unwrap_or(0) as i32)
+                        .min(dst_w);
+                    let bottom = dy
+                        .saturating_add(self.stack_word(1).unwrap_or(0) as i32)
+                        .min(dst_h);
+                    let mut y = dy.max(0);
+                    while y < bottom {
+                        let sy =
+                            (i64::from(y) - i64::from(dy)).rem_euclid(i64::from(tile_h)) as i32;
+                        let h = (tile_h - sy).min(bottom - y);
+                        let mut x = dx.max(0);
+                        while x < right {
+                            let sx =
+                                (i64::from(x) - i64::from(dx)).rem_euclid(i64::from(tile_w)) as i32;
+                            let w = (tile_w - sx).min(right - x);
+                            self.guest_blt(call.r0, x, y, call.r3, sx, sy, w, h, 0xff);
+                            x += w;
+                        }
+                        y += h;
+                    }
+                }
+                self.cpu.regs[0] = 0;
                 self.cpu.set_pc(self.cpu.regs[14]);
                 return ApiDispatch::Continue;
             }
@@ -4678,6 +4796,22 @@ impl VxpMachine {
             // obtain them from `vm_graphic_get_layer_buffer` or from their own
             // heap, and a null destination means the screen. Five arguments
             // arrive on the stack under the AAPCS.
+            "vm_graphic_bitblt"
+                if self.res_provider != 0
+                    && call.r0 < RAM_BASE
+                    && !self.memory.contains(call.r3) =>
+            {
+                // VRE also uses bitblt(resource_id, x, y) with a provider.
+                let (addr, len) = match self.legacy_image_resource(call.r0) {
+                    Ok(image) => image,
+                    Err(reason) => return ApiDispatch::Halt(reason),
+                };
+                let drew = len != 0
+                    && self.draw_image_bytes(u32::MAX, call.r1 as i32, call.r2 as i32, addr, len);
+                self.cpu.regs[0] = if drew { 0 } else { u32::MAX };
+                self.cpu.set_pc(self.cpu.regs[14]);
+                return ApiDispatch::Continue;
+            }
             "vm_graphic_blt" | "vm_graphic_bitblt" | "vm_dd_blt" | "vm_graph_blt" => {
                 let (w, h) = (
                     self.stack_word(2).unwrap_or(0),
@@ -4707,6 +4841,20 @@ impl VxpMachine {
                     h as i32,
                     0xFF,
                 );
+                self.cpu.regs[0] = 0;
+                self.cpu.set_pc(self.cpu.regs[14]);
+                return ApiDispatch::Continue;
+            }
+            "vm_graphic_rotate" => {
+                if call.r0 != 0 && call.r3 != 0 && self.stack_word(0) == Some(0) {
+                    self.rotate_blt(
+                        call.r0,
+                        call.r1 as i32,
+                        call.r2 as i32,
+                        call.r3,
+                        self.stack_word(1).unwrap_or(0),
+                    );
+                }
                 self.cpu.regs[0] = 0;
                 self.cpu.set_pc(self.cpu.regs[14]);
                 return ApiDispatch::Continue;
@@ -5262,17 +5410,47 @@ impl VxpMachine {
                 return ApiDispatch::Continue;
             }
             "vm_get_malloc_stat" => {
-                if call.r0 != 0 {
-                    let _ = self.memory.write32(call.r0, 0);
-                }
-                if call.r1 != 0 {
-                    let _ = self.memory.write32(call.r1, HEAP_SIZE);
-                }
-                self.cpu.regs[0] = 1;
+                let ptr = self.api_scratch();
+                let total = ptr.saturating_sub(self.boot_info.heap_base);
+                let released: u32 = self.freed_blocks.iter().map(|&(_, size)| size).sum();
+                let free = (ptr.saturating_sub(self.heap_cursor) + released).min(total);
+                let _ = self.memory.write32(ptr, total);
+                let _ = self.memory.write32(ptr + 4, total - free);
+                let _ = self.memory.write32(ptr + 8, free);
+                self.cpu.regs[0] = ptr;
+                self.cpu.set_pc(self.cpu.regs[14]);
+                return ApiDispatch::Continue;
+            }
+            "vm_get_vm_tag" if call.r1 as usize == crate::tags::TAG_VERSION => {
+                let path = self.read_guest_path(call.r0, 260);
+                let result: Result<i32, i32> = (|| {
+                    let file = self.vfs.read(&path).map_err(|_| -1)?;
+                    let tags = crate::tags::TagBlock::parse(file)
+                        .ok()
+                        .flatten()
+                        .ok_or(-2)?;
+                    let data = tags.get(crate::tags::TAG_VERSION).ok_or(-3)?;
+                    if call.r2 != 0 {
+                        let capacity = self.memory.read32(call.r3).map_err(|_| -4)?;
+                        if (capacity as usize) < data.len()
+                            || self.memory.write_bytes(call.r2, data).is_err()
+                        {
+                            return Err(-4);
+                        }
+                    }
+                    self.memory
+                        .write32(call.r3, data.len() as u32)
+                        .map_err(|_| -4)?;
+                    Ok(i32::from(call.r2 == 0))
+                })();
+                self.cpu.regs[0] = result.unwrap_or_else(|error| error) as u32;
                 self.cpu.set_pc(self.cpu.regs[14]);
                 return ApiDispatch::Continue;
             }
             "vm_get_vm_tag" | "vm_get_apn_info" => {
+                if name == "vm_get_vm_tag" {
+                    log::debug!("vm_get_vm_tag: unsupported tag {:#x}", call.r1);
+                }
                 self.cpu.regs[0] = 0;
                 self.cpu.set_pc(self.cpu.regs[14]);
                 return ApiDispatch::Continue;
@@ -5475,9 +5653,54 @@ impl VxpMachine {
                 return ApiDispatch::Continue;
             }
             // ---- Wide-string helpers -------------------------------
-            // vm_wstrncpy(dst, src, n) / vm_safe_wstrcpy(dst, src, n):
-            // copy at most `n` units and always terminate.
-            "vm_wstrncpy" | "vm_safe_wstrcpy" => {
+            "wstrncpy" => {
+                let mut unit = None;
+                let limit = call.r2.min(STRING_SCAN_LIMIT / 2);
+                for offset in (0..limit * 2).step_by(2) {
+                    if unit != Some(0) {
+                        unit = self.memory.read16(call.r1.wrapping_add(offset)).ok();
+                    }
+                    let Some(value) = unit else { break };
+                    if self
+                        .memory
+                        .write16(call.r0.wrapping_add(offset), value)
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+                self.cpu.regs[0] = call.r0;
+                self.cpu.set_pc(self.cpu.regs[14]);
+                return ApiDispatch::Continue;
+            }
+            // vm_safe_wstrcpy(dst, capacity, src) returns the copied units.
+            "vm_safe_wstrcpy" => {
+                let mut copy = || {
+                    let capacity = usize::try_from(call.r1 as i32).ok()?;
+                    if capacity == 0 || !self.memory.contains(call.r2) {
+                        return None;
+                    }
+                    let mut bytes = Vec::new();
+                    for index in 0..capacity - 1 {
+                        let unit = self
+                            .memory
+                            .read16(call.r2.saturating_add(index as u32 * 2))
+                            .ok()?;
+                        if unit == 0 {
+                            break;
+                        }
+                        bytes.extend_from_slice(&unit.to_le_bytes());
+                    }
+                    let count = (bytes.len() / 2) as u32;
+                    bytes.extend_from_slice(&[0, 0]);
+                    self.memory.write_bytes(call.r0, &bytes).ok()?;
+                    Some(count)
+                };
+                self.cpu.regs[0] = copy().unwrap_or(u32::MAX);
+                self.cpu.set_pc(self.cpu.regs[14]);
+                return ApiDispatch::Continue;
+            }
+            "vm_wstrncpy" => {
                 let text = self.read_guest_ucs2_path(call.r1, 4096);
                 let units = call.r2.max(1) as usize;
                 self.write_guest_ucs2(call.r0, &text, units);
@@ -5693,7 +5916,7 @@ impl VxpMachine {
             }
             // vm_create_window(...) / vm_destroy_window(...): the VRE window
             // manager. This machine presents one full-screen surface, so the
-            // request is acknowledged with handle 0 and teardown is a no-op.
+            // request is acknowledged with a non-null handle.
             "vm_create_window" => {
                 log::debug!(
                     "window requested: {:#x} {:#x} {:#x} {:#x}",
@@ -5702,7 +5925,7 @@ impl VxpMachine {
                     call.r2,
                     call.r3
                 );
-                self.cpu.regs[0] = 0;
+                self.cpu.regs[0] = 1;
                 self.cpu.set_pc(self.cpu.regs[14]);
                 return ApiDispatch::Continue;
             }
@@ -5994,6 +6217,132 @@ mod tests {
     }
 
     #[test]
+    fn malloc_stat_returns_a_live_record_without_writing_to_arguments() {
+        let mut machine = test_machine();
+        let before = machine.heap_cursor;
+        call(&mut machine, "vm_malloc", 64, 0, 0, 0);
+        let allocated = machine.cpu.regs[0];
+        assert_eq!(allocated, before);
+        machine.memory.write32(allocated, 0xFEED_BEEF).unwrap();
+        call(
+            &mut machine,
+            "vm_get_malloc_stat",
+            allocated,
+            allocated,
+            0,
+            0,
+        );
+        let stats = machine.cpu.regs[0];
+        let total = machine.api_scratch() - machine.boot_info.heap_base;
+        assert_eq!(machine.memory.read32(stats).unwrap(), total);
+        assert_eq!(machine.memory.read32(stats + 4).unwrap(), 64);
+        assert_eq!(machine.memory.read32(stats + 8).unwrap(), total - 64);
+        assert_eq!(machine.memory.read32(allocated).unwrap(), 0xFEED_BEEF);
+
+        call(&mut machine, "vm_free", allocated, 0, 0, 0);
+        call(&mut machine, "vm_get_malloc_stat", 0, 0, 0, 0);
+        assert_eq!(machine.cpu.regs[0], stats);
+        assert_eq!(machine.memory.read32(stats + 4).unwrap(), 0);
+        assert_eq!(machine.memory.read32(stats + 8).unwrap(), total);
+    }
+
+    #[test]
+    fn legacy_bitblt_fetches_an_encoded_bitmap_from_the_resource_provider() {
+        let mut machine = test_machine();
+        let code = machine.boot_info.entry;
+        let pixels = [255, 0, 0, 255, 0, 255, 0, 255];
+        let mut bitmap = Vec::new();
+        use image::ImageEncoder;
+        image::codecs::png::PngEncoder::new(&mut bitmap)
+            .write_image(&pixels, 2, 1, image::ExtendedColorType::Rgba8)
+            .unwrap();
+        let addr = machine.publish_block(0, &bitmap).unwrap();
+        for (index, word) in [
+            0xe59f_2008, // ldr r2, [pc, #8]
+            0xe581_2000, // str r2, [r1]
+            0xe59f_0004, // ldr r0, [pc, #4]
+            0xe12f_ff1e, // bx lr
+            bitmap.len() as u32,
+            addr,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            machine
+                .memory
+                .write32(code + index as u32 * 4, word)
+                .unwrap();
+        }
+        call(&mut machine, "vm_reg_res_provider", code, 0, 0, 0);
+        call(&mut machine, "vm_graphic_bitblt", 110, 3, 2, 0);
+        assert_eq!(machine.cpu.regs[0], 0);
+        machine.flush_guest_canvases(None);
+        assert_eq!(
+            machine.screen.pixels()[2 * 240 + 3..2 * 240 + 5],
+            [0xf800, 0x07e0]
+        );
+    }
+
+    #[test]
+    fn direct_draw_image_flood_repeats_a_tile_and_clips_the_last_repeat() {
+        let mut machine = test_machine();
+        call(&mut machine, "vm_graphic_get_buffer", 0, 0, 0, 0);
+        let dst = machine.cpu.regs[0];
+        let canvas = machine.create_canvas(2, 1);
+        let pixels = canvas + VM_CANVAS_DATA_OFFSET;
+        machine.memory.write16(pixels, 0xf800).unwrap();
+        machine.memory.write16(pixels + 2, 0x001f).unwrap();
+        let stack = machine.cpu.regs[13];
+        machine.memory.write32(stack, 5).unwrap();
+        machine.memory.write32(stack + 4, 1).unwrap();
+        call(&mut machine, "vm_dd_img_flood", dst, 1, 0, canvas);
+        machine.flush_guest_canvases(None);
+        assert_eq!(
+            machine.screen.pixels()[..7],
+            [0, 0xf800, 0x001f, 0xf800, 0x001f, 0xf800, 0]
+        );
+    }
+
+    #[test]
+    fn signed_canvas_load_reports_failure_for_an_absent_image() {
+        let mut machine = test_machine();
+        call(&mut machine, "vm_graphic_load_image", 0, 0, 0, 0);
+        assert_eq!(machine.cpu.regs[0], u32::MAX);
+        call(&mut machine, "vm_dd_load_image", 0, 0, 0, 0);
+        assert_eq!(machine.cpu.regs[0], 0);
+    }
+
+    #[test]
+    fn unprefixed_wstrncpy_copies_and_pads_a_wide_string() {
+        let mut machine = test_machine();
+        let src = machine.heap_cursor;
+        let dst = src + 8;
+        machine.write_guest_ucs2(src, "A", 2);
+        machine.memory.write32(dst + 4, u32::MAX).unwrap();
+        call(&mut machine, "wstrncpy", dst, src, 3, 0);
+        assert_eq!(machine.cpu.regs[0], dst);
+        assert_eq!(machine.memory.read32(dst).unwrap(), 65);
+        assert_eq!(machine.memory.read32(dst + 4).unwrap(), 0xffff0000);
+    }
+
+    #[test]
+    fn creating_the_single_fullscreen_window_returns_a_valid_handle() {
+        let mut machine = test_machine();
+        call(&mut machine, "vm_create_window", 900, 0, 0, 240);
+        let handle = machine.cpu.regs[0];
+        assert_ne!(handle, 0);
+        call(&mut machine, "vm_show_window", handle, 0, 0, 0);
+        assert_eq!(machine.cpu.regs[0], 0);
+    }
+
+    #[test]
+    fn unavailable_daemon_service_does_not_return_a_live_handle() {
+        let mut machine = test_machine();
+        call(&mut machine, "vm_create_service", 0x100e, 0x100f, 0, 0);
+        assert_eq!(machine.cpu.regs[0], u32::MAX);
+    }
+
+    #[test]
     fn heap_and_boot_block_start_after_the_highest_mapped_address() {
         let mut package = test_machine().package;
         package.payload[24..28].copy_from_slice(&0x8000u32.to_le_bytes());
@@ -6022,6 +6371,162 @@ mod tests {
         assert_eq!(machine.cpu.regs[0], 0);
         call(&mut machine, "vm_file_tell", handle, 0, 0, 0);
         assert_eq!(machine.cpu.regs[0], 10);
+    }
+
+    #[test]
+    fn drive_queries_return_letters_for_guest_path_construction() {
+        let mut machine = test_machine();
+        call(&mut machine, "vm_get_system_driver", 0, 0, 0, 0);
+        assert_eq!(machine.cpu.regs[0], u32::from(b'c'));
+
+        for name in ["vm_get_removable_driver", "vm_get_removeable_driver"] {
+            call(&mut machine, name, 0, 0, 0, 0);
+            assert_eq!(machine.cpu.regs[0], u32::from(b'e'));
+        }
+    }
+
+    #[test]
+    fn safe_wstrcpy_takes_capacity_before_source_and_returns_units_copied() {
+        let mut machine = test_machine();
+        let src = machine.heap_cursor;
+        let dst = src + 16;
+        machine.write_guest_ucs2(src, "测试A", 4);
+        machine.memory.write16(dst + 6, 0x7777).unwrap();
+        call(&mut machine, "vm_safe_wstrcpy", dst, 3, src, 0);
+        assert_eq!(machine.cpu.regs[0], 2);
+        assert_eq!(machine.read_guest_ucs2_path(dst, 4), "测试");
+        assert_eq!(machine.memory.read16(dst + 6).unwrap(), 0x7777);
+        call(&mut machine, "vm_safe_wstrcpy", dst, 0, src, 0);
+        assert_eq!(machine.cpu.regs[0], u32::MAX);
+        assert_eq!(machine.read_guest_ucs2_path(dst, 4), "测试");
+    }
+
+    #[test]
+    fn opening_an_executable_resource_sidecar_exposes_rebased_assets() {
+        let mut package = test_machine().package;
+        let start = package.payload.len() as u32;
+        let asset = b"asset.png\0";
+        let offset = start + asset.len() as u32 + 9;
+        package.payload.extend_from_slice(asset);
+        package.payload.extend_from_slice(&offset.to_le_bytes());
+        package.payload.extend_from_slice(&3u32.to_le_bytes());
+        package.payload.extend_from_slice(b"\0RGB");
+        let size = package.payload.len() as u32 - start;
+        package.resources = crate::resources::Resources::parse(&package.payload, start, size);
+        let mut machine = VxpMachine::new(package).unwrap();
+        let filename = machine.heap_cursor;
+        machine.write_guest_ucs2(filename, "C:\\app.vxp.res", 32);
+        call(&mut machine, "vm_file_open", filename, 1, 0, 0);
+        assert_ne!(machine.cpu.regs[0], u32::MAX);
+
+        let archive = machine.vfs.read("app.vxp.res").unwrap();
+        let rebased = u32::from_le_bytes(archive[asset.len()..asset.len() + 4].try_into().unwrap());
+        assert_eq!(rebased, offset - start);
+        assert_eq!(&archive[rebased as usize..], b"RGB");
+        assert_eq!(&machine.vfs.read("app.vxp").unwrap()[..4], b"\x7fELF");
+    }
+
+    #[test]
+    fn raw_resource_reads_follow_the_directory_offset_convention() {
+        for relative in [false, true] {
+            let mut package = test_machine().package;
+            let base = package.payload.len() as u32;
+            let name = b"asset.dat\0";
+            let relative_offset = name.len() as u32 + 9;
+            let file_offset = base + relative_offset;
+            let guest_offset = if relative {
+                relative_offset
+            } else {
+                file_offset
+            };
+            package.payload.extend_from_slice(name);
+            package
+                .payload
+                .extend_from_slice(&guest_offset.to_le_bytes());
+            package.payload.extend_from_slice(&5u32.to_le_bytes());
+            package.payload.extend_from_slice(b"\0tiles");
+            let size = package.payload.len() as u32 - base;
+            package.resources = crate::resources::Resources::parse(&package.payload, base, size);
+            let mut machine = VxpMachine::new(package).unwrap();
+            let name_ptr = machine.heap_cursor;
+            let output = name_ptr + 32;
+            machine.memory.write_bytes(name_ptr, name).unwrap();
+            call(&mut machine, "vm_get_res_header", 0, 0, 0, 0);
+            assert_eq!(machine.cpu.regs[0], 0);
+            call(&mut machine, "vm_get_resource_offset", name_ptr, 0, 0, 0);
+            assert_eq!(machine.cpu.regs[0], file_offset);
+            call(
+                &mut machine,
+                "vm_get_resource_offset_from_file",
+                0,
+                name_ptr,
+                0,
+                0,
+            );
+            assert_eq!(machine.cpu.regs[0], file_offset);
+            call(
+                &mut machine,
+                "vm_resource_get_data",
+                output,
+                guest_offset + 1,
+                4,
+                0,
+            );
+            assert_eq!(machine.cpu.regs[0], 0);
+            let mut bytes = [0; 4];
+            machine.memory.read_bytes(output, &mut bytes);
+            assert_eq!(&bytes, b"iles");
+        }
+    }
+
+    #[test]
+    fn opening_a_missing_file_for_creation_makes_empty_reads_reach_eof() {
+        let mut machine = test_machine();
+        let path = machine.heap_cursor;
+        let output = path + 64;
+        let count = output + 4;
+        machine.write_guest_ucs2(path, "e:\\scores.dat", 32);
+        call(&mut machine, "vm_file_open", path, 1, 1, 0);
+        assert_eq!(machine.cpu.regs[0], u32::MAX);
+        call(&mut machine, "vm_file_open", path, 4, 1, 0);
+        let handle = machine.cpu.regs[0];
+        assert_ne!(handle, u32::MAX);
+        machine.memory.write32(count, 9).unwrap();
+        call(&mut machine, "vm_file_read", handle, output, 1, count);
+        assert_eq!(machine.cpu.regs[0], 0);
+        assert_eq!(machine.memory.read32(count).unwrap(), 0);
+    }
+
+    #[test]
+    fn installed_application_list_reports_an_empty_store() {
+        let mut machine = test_machine();
+        let count = machine.heap_cursor;
+        machine.memory.write32(count, 7).unwrap();
+        call(&mut machine, "vm_appmgr_get_installed_list", 0, 0, count, 0);
+        assert_eq!(machine.cpu.regs[0], 0);
+        assert_eq!(machine.memory.read32(count).unwrap(), 0);
+        call(&mut machine, "vm_appmgr_get_installed_list", 0, 0, 0, 0);
+        assert_eq!(machine.cpu.regs[0], u32::MAX);
+    }
+
+    #[test]
+    fn package_version_tag_can_be_queried_and_read_through_the_vfs() {
+        let mut machine = test_machine();
+        let path = machine.heap_cursor;
+        let size = path + 64;
+        let dst = size + 4;
+        let mut file = vec![0; 8];
+        for word in [5u32, 4, 0x01020304, 0, 0, 8, 0, 0] {
+            file.extend_from_slice(&word.to_le_bytes());
+        }
+        machine.vfs.write("sample.vxp", file);
+        machine.write_guest_ucs2(path, "e:\\sample.vxp", 32);
+        call(&mut machine, "vm_get_vm_tag", path, 5, 0, size);
+        assert_eq!(machine.cpu.regs[0], 1);
+        assert_eq!(machine.memory.read32(size).unwrap(), 4);
+        call(&mut machine, "vm_get_vm_tag", path, 5, dst, size);
+        assert_eq!(machine.cpu.regs[0], 0);
+        assert_eq!(machine.memory.read32(dst).unwrap(), 0x01020304);
     }
 
     #[test]
@@ -6231,6 +6736,60 @@ mod tests {
         let pixels = machine.screen().pixels();
         assert_eq!(&pixels[..2], &[9, 3]);
         assert_eq!(&pixels[240..242], &[5, 6]);
+    }
+
+    #[test]
+    fn flatten_layers_draws_into_the_active_canvas_and_releases_the_overlay() {
+        let mut machine = test_machine();
+        machine.add_layer(0, 0, 4, 3, u32::MAX, None);
+        machine.add_layer(1, 1, 2, 1, u32::from(TRANSPARENT_KEY), None);
+        call(&mut machine, "vm_graphic_get_layer_buffer", 0, 0, 0, 0);
+        let base = machine.cpu.regs[0];
+        call(&mut machine, "vm_graphic_get_layer_buffer", 1, 0, 0, 0);
+        let overlay = machine.cpu.regs[0];
+        machine.memory.write16(base + 12, 9).unwrap();
+        machine.memory.write16(overlay, 0xF800).unwrap();
+        machine
+            .memory
+            .write16(overlay + 2, TRANSPARENT_KEY)
+            .unwrap();
+        let handles = machine.heap_cursor;
+        machine.memory.write32(handles, 0).unwrap();
+        machine.memory.write32(handles + 4, 1).unwrap();
+        call(&mut machine, "vm_graphic_flatten_layer", handles, 2, 0, 0);
+        assert_eq!(machine.cpu.regs[0], 0);
+        assert_eq!(machine.memory.read16(base + 10).unwrap(), 0xF800);
+        assert_eq!(machine.memory.read16(base + 12).unwrap(), 9);
+        assert_eq!(machine.layers.len(), 1);
+        assert_eq!(machine.add_layer(1, 1, 2, 1, u32::MAX, None), 1);
+        call(&mut machine, "vm_graphic_get_layer_buffer", 1, 0, 0, 0);
+        assert_eq!(machine.cpu.regs[0], overlay);
+        assert_eq!(machine.memory.read16(overlay).unwrap(), 0);
+    }
+
+    #[test]
+    fn rotating_a_canvas_swaps_dimensions_and_preserves_transparent_pixels() {
+        let mut machine = test_machine();
+        let src = machine.create_canvas(3, 2) + VM_CANVAS_DATA_OFFSET;
+        let dst = machine.lend_primary_canvas();
+        for (index, pixel) in [1, TRANSPARENT_KEY, 3, 4, 5, 6].into_iter().enumerate() {
+            machine
+                .memory
+                .write16(src + index as u32 * 2, pixel)
+                .unwrap();
+        }
+        machine.memory.write16(dst + 482, 9).unwrap();
+        machine.memory.write32(machine.cpu.regs[13], 0).unwrap();
+        machine
+            .memory
+            .write32(machine.cpu.regs[13] + 4, 90)
+            .unwrap();
+        call(&mut machine, "vm_graphic_rotate", dst, 0, 0, src);
+        machine.flush_guest_canvases(None);
+        let pixels = machine.screen().pixels();
+        assert_eq!(&pixels[..3], &[4, 1, 0]);
+        assert_eq!(&pixels[240..243], &[5, 9, 0]);
+        assert_eq!(&pixels[480..483], &[6, 3, 0]);
     }
 
     #[test]
