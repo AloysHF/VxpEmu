@@ -177,9 +177,11 @@ fn libretro_loads_packages_and_presents_retropad_input() {
         retro_set_video_refresh(video);
         retro_set_input_state(input);
         retro_init();
-        for (extension, button) in [("axf", 8), ("vxp", 0)] {
+        for (extension, button, profile, width, height) in
+            [("axf", 8, "", 240, 320), ("vxp", 0, "-480x800", 480, 800)]
+        {
             let path = std::env::temp_dir().join(format!(
-                "vxpemu-libretro-{}.{extension}",
+                "vxpemu-libretro-{}{profile}.{extension}",
                 std::process::id()
             ));
             let c_path = CString::new(path.to_str().unwrap()).unwrap();
@@ -203,8 +205,8 @@ fn libretro_loads_packages_and_presents_retropad_input() {
 
             let mut av = SystemAvInfo::default();
             retro_get_system_av_info(&mut av);
-            assert_eq!((av.geometry.width, av.geometry.height), (240, 320));
-            assert_eq!(av.geometry.aspect_ratio, 0.75);
+            assert_eq!((av.geometry.width, av.geometry.height), (width, height));
+            assert_eq!(av.geometry.aspect_ratio, width as f32 / height as f32);
             assert_eq!((av.fps, av.sample_rate), (30.0, 44_100.0));
 
             BUTTON.store(NO_BUTTON, Ordering::Relaxed);
@@ -218,9 +220,9 @@ fn libretro_loads_packages_and_presents_retropad_input() {
             assert_eq!(
                 frames,
                 [0, 0, RED].map(|pixel| Frame {
-                    width: 240,
-                    height: 320,
-                    pitch: 480,
+                    width,
+                    height,
+                    pitch: width as usize * 2,
                     first_pixel: Some(pixel),
                 }),
                 "RGB565 output for .{extension} with RetroPad button {button}",

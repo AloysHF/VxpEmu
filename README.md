@@ -58,12 +58,14 @@ VxpEmu uses the `vxpemu` command, crates and libretro core identifiers.
   (layers, fillrect, drawtext with embedded CJK glyphs, string metrics)
 - **Event loop** — CREATE and PAINT at startup, with keypad transitions
   and periodic guest timers during execution
-- **Rendering** — guest graphics compose into the RGB565 screen
-  framebuffer, with transparent image blits and headless PNG capture
-- **Feature-phone screen model** — 240×320 RGB565 framebuffer
+- **Rendering** — RGB565 layers, transparent image blits, canvas-backed
+  layers, and headless PNG capture of the presented frame
+- **Feature-phone screen model** — 240×320 by default, with both frontends
+  reading resolution hints such as `480x800` from the package path
 - **Package resources** — lookup of images, strings, and other assets in
   ELF and compressed packages through the resource bridge
-- **Guest file system** — drive-letter style paths over in-memory storage
+- **Guest file system** — drive-letter paths over in-memory storage,
+  including the executable path used by file-based resource loaders
 - **Standalone frontend** — the `vxpemu` binary opens a scaled minifb window
   (`--scale`), maps host keys onto the phone keypad, and also offers headless
   inspection, frame statistics, CPU traces, and PNG capture
@@ -94,7 +96,9 @@ cargo run --release -p vxpemu -- path/to/app.vxp
 
 Opens the emulated phone screen in a scaled window (`--scale`, default 2).
 Arrow keys drive the D-pad, Enter is OK, Z/X are the soft keys, and 0–9 are
-the number keys. Press Escape to quit.
+the number keys. The left mouse button controls the guest pen. Press
+Escape to quit. Use `--screen WIDTHxHEIGHT` to select the device panel
+explicitly.
 
 Use `--persist-dir DIR` to keep guest-created files on disk across runs
 (save data loads back at boot); the RetroArch core persists under the
@@ -112,11 +116,12 @@ Headless runs and PNG captures do not open a window. The command below runs
 
 ```bash
 vxpemu path/to/app.vxp --screenshot shot.png --screenshot-frames 200 \
-  --press 30:lsk --press 65:ok
+  --press 30:lsk --press 65:ok --tap 90:120:160
 ```
 
 `--press` repeats `frame:key` pairs (`up`, `down`, `left`, `right`, `ok`,
-`lsk`, `rsk`, `0`-`9`, `star`, `pound`).
+`lsk`, `rsk`, `0`-`9`, `star`, `pound`). `--tap` takes `frame:x:y`
+triples in guest coordinates.
 
 ## Building
 

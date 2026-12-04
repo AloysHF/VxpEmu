@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 
 use vxpemu_core::emulator::FRAME_RATE;
-use vxpemu_core::{VxpKey, VxpMachine};
+use vxpemu_core::{ScreenSize, VxpKey, VxpMachine};
 
 /// Libretro API version this core implements.
 pub const RETRO_API_VERSION: u32 = 1;
@@ -132,7 +132,11 @@ impl Core {
             .and_then(|p| p.extension())
             .and_then(|e| e.to_str());
         let info = vxpemu_core::read_package_info(&data, extension)?;
-        let mut machine = VxpMachine::new(info)?;
+        let screen_size = path
+            .as_deref()
+            .and_then(ScreenSize::from_path)
+            .unwrap_or_default();
+        let mut machine = VxpMachine::with_screen(info, screen_size)?;
         if let Some(dir) = &self.save_dir {
             machine.set_persist_dir(dir.clone());
         }
@@ -250,8 +254,8 @@ extern "C" fn retro_get_system_av_info(info: *mut SystemAvInfo) {
     info.geometry = Geometry {
         base_width: w,
         base_height: h,
-        max_width: 480,
-        max_height: 800,
+        max_width: w.max(480),
+        max_height: h.max(800),
         aspect_ratio: w as f32 / h as f32,
     };
     info.timing = SystemTiming {

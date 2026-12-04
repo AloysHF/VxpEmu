@@ -30,8 +30,12 @@
 
 .PARAMETER Press
     Repeatable frame:key schedule applied to every package without its own
-    recipe, for example 30:lsk 60:lsk. Use an empty per-title recipe Press
+    recipe, for example 30:lsk,60:lsk. Use an empty per-title recipe Press
     array to capture that title without presses.
+
+.PARAMETER Tap
+    Repeatable frame:x:y schedule in guest pixels for packages without a
+    title-specific recipe, for example 40:120:160,75:24:304.
 #>
 
 param(
@@ -43,6 +47,7 @@ param(
     [string]$OutputDirectory = "",
     [string]$PersistDirectory = "",
     [string[]]$Press = @(),
+    [string[]]$Tap = @(),
     [string]$ReportPath = ""
 )
 
@@ -91,6 +96,17 @@ $recipes = @{
     "Blocks1231qv" = @{ Frames = 220; Press = @("20:lsk", "40:ok", "100:ok", "176:right", "180:right", "184:right", "188:right", "192:right", "196:right") }
     "MTK直升机_176220" = @{ Frames = 241; Press = @("75:ok", "100:ok", "135:ok") }
     "贪吃蛇 v1.0.5" = @{ Frames = 120; Press = @() }
+    "扑鱼达人_240x320_SC" = @{
+        Frames = 300
+        Press = @("30:lsk", "60:lsk", "90:ok", "120:ok", "150:lsk", "180:ok")
+        Tap = @("40:120:160", "75:24:304", "110:228:304", "145:120:160", "175:120:160")
+    }
+    "极品飞车 Need For Speed 240x320" = @{
+        Frames = 200
+        Press = @("30:lsk", "60:lsk", "90:ok", "120:ok", "150:lsk", "180:ok")
+        Tap = @("40:120:160", "75:24:304", "110:228:304", "145:120:160", "175:120:160")
+    }
+    "N.O.V.A.3 240x320" = @{ Frames = 300; Press = @() }
 
     # The six-press bring-up stops before these titles reach a better screen,
     # or faults inside the guest. Keep their idle 200-frame capture instead.
@@ -146,6 +162,11 @@ foreach ($game in $games) {
     $recipe = if ($recipes.ContainsKey($baseName)) { $recipes[$baseName] } else { @{} }
     $captureFrames = if ($recipe.ContainsKey("Frames")) { $recipe["Frames"] } else { $Frames }
     $capturePress = if ($recipe.ContainsKey("Press")) { $recipe["Press"] } else { $Press }
+    $captureTap = if ($recipe.ContainsKey("Tap")) {
+        $recipe["Tap"]
+    } elseif ($recipe.Count -eq 0) {
+        $Tap
+    }
     $frameLabel = if ($captureFrames -eq 1) { "1 frame" } else { "$captureFrames frames" }
 
     $safeName = Get-SafeBaseName $baseName
@@ -191,6 +212,9 @@ foreach ($game in $games) {
         # or the global -Press parameter is overwritten after the first game.
         foreach ($pressSpec in $capturePress) {
             $captureArgs += @("--press", $pressSpec)
+        }
+        foreach ($tapSpec in $captureTap) {
+            $captureArgs += @("--tap", $tapSpec)
         }
         $output = & $Binary @captureArgs 2>&1
         $exitCode = $LASTEXITCODE
@@ -263,6 +287,7 @@ foreach ($game in $games) {
             image = $screenshot
             frames = $captureFrames
             presses = @($capturePress | Where-Object { $_ })
+            taps = @($captureTap | Where-Object { $_ })
             status = $status
             nonzero = $nonzero
             colors = $colors

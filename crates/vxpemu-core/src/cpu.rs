@@ -257,57 +257,38 @@ impl Shifter {
         } else {
             u32::from(self.amount)
         };
+        if self.by_register && amount == 0 {
+            return (value, carry_in);
+        }
         match self.kind {
-            0 => {
-                if amount == 0 {
-                    (value, carry_in)
-                } else if amount <= 31 {
-                    (value << amount, value & (1 << (32 - amount)) != 0)
-                } else {
-                    (0, false)
-                }
-            }
-            1 => {
-                if amount == 0 {
-                    (0, value & 0x8000_0000 != 0)
-                } else if amount <= 31 {
-                    (value >> amount, value & (1 << (amount - 1)) != 0)
-                } else {
-                    (0, value & 0x8000_0000 != 0)
-                }
-            }
+            0 => match amount {
+                0 => (value, carry_in),
+                1..=31 => (value << amount, value & (1 << (32 - amount)) != 0),
+                32 => (0, value & 1 != 0),
+                _ => (0, false),
+            },
+            1 => match amount {
+                1..=31 => (value >> amount, value & (1 << (amount - 1)) != 0),
+                0 | 32 => (0, value & cpsr::N != 0),
+                _ => (0, false),
+            },
             2 => {
-                let sign = value & 0x8000_0000 != 0;
-                if amount == 0 {
-                    if self.by_register {
-                        (if sign { u32::MAX } else { 0 }, sign)
-                    } else {
-                        (0, sign)
-                    }
-                } else if amount <= 31 {
+                if (1..=31).contains(&amount) {
                     (
-                        (((value as i32) >> amount) as u32),
+                        ((value as i32) >> amount) as u32,
                         value & (1 << (amount - 1)) != 0,
                     )
                 } else {
-                    (if sign { u32::MAX } else { 0 }, sign)
+                    (((value as i32) >> 31) as u32, value & cpsr::N != 0)
                 }
             }
             _ => {
                 if amount == 0 {
-                    if self.by_register {
-                        (value, carry_in)
-                    } else {
-                        // RRX encoding (amount field 0).
-                        ((value >> 1) | u32::from(carry_in) << 31, value & 1 != 0)
-                    }
+                    // RRX encoding (amount field 0).
+                    ((value >> 1) | u32::from(carry_in) << 31, value & 1 != 0)
                 } else {
-                    let n = amount % 32;
-                    if n == 0 {
-                        (value, carry_in)
-                    } else {
-                        (value.rotate_right(n), value & (1 << (n - 1)) != 0)
-                    }
+                    let result = value.rotate_right(amount);
+                    (result, result & cpsr::N != 0)
                 }
             }
         }
@@ -399,6 +380,15 @@ impl Cpu {
             }
             // Bit 0 selects Thumb state; `set_pc` handles the transition.
             return Ok(target);
+        }
+        if bits & 0x0FFF_0FF0 == 0x016F_0F10 {
+            let rd = ((bits >> 12) & 0xF) as usize;
+            let rm = (bits & 0xF) as usize;
+            if rd == 15 || rm == 15 {
+                return Err(StepError::Unimplemented("invalid CLZ register"));
+            }
+            self.regs[rd] = self.regs[rm].leading_zeros();
+            return Ok(self.pc() + 4);
         }
         // Multiply family, marked by an exact `1001` tail in bits[7:4] and
         // bits[27:23] either all zero (MUL/MLA) or `00001` (the long forms,
@@ -1258,8 +1248,6 @@ impl Cpu {
                         a.wrapping_sub(b)
                     };
                     if op == 0 {
-                        let carry = (a as u64 + b as u64) > u64::from(u32::MAX);
-                        self.set_add_flags(a, b, result, carry);
                         self.regs[rd] = result;
                         if rd == 15 {
                             // `ADD PC, Rm` is a branch, which is how Thumb
@@ -1345,8 +1333,8 @@ impl Cpu {
                     write = false;
                 }
                 9 => {
-                    result = b.wrapping_sub(a);
-                    self.set_sub_flags(b, a, result);
+                    result = 0u32.wrapping_sub(b);
+                    self.set_sub_flags(0, b, result);
                 }
                 10 => {
                     result = a.wrapping_sub(b);
@@ -1721,6 +1709,53 @@ mod tests {
     }
 
     #[test]
+    fn arm_clz_counts_leading_zeroes_including_an_all_zero_word() {
+        for (input, count) in [(0, 32), (240, 24), (0x8000_0000, 0)] {
+            // CLZ R1, R0, as used to normalize software floating-point values.
+            let (cpu, _, outcome) = run(0xE16F_1F10, |cpu, _| {
+                cpu.regs[0] = input;
+                cpu.regs[1] = 0xDEAD_BEEF;
+                cpu.cpsr |= cpsr::N | cpsr::C;
+            });
+            assert!(matches!(outcome, StepOutcome::Ran));
+            assert_eq!(cpu.regs[1], count);
+            assert_eq!(cpu.cpsr & cpsr::NZCV, cpsr::N | cpsr::C);
+        }
+    }
+
+    #[test]
+    fn arm_register_shifts_distinguish_zero_thirty_two_and_larger_amounts() {
+        for (kind, shift, expected, carry) in [
+            (1, 0, 0x8000_0001, false),
+            (2, 0, 0x8000_0001, false),
+            (0, 32, 0, true),
+            (1, 32, 0, true),
+            (1, 33, 0, false),
+            (3, 32, 0x8000_0001, true),
+        ] {
+            // MOVS R0, R1, <shift kind> R2.
+            let (cpu, _, outcome) = run(0xE1B0_0211 | (kind << 5), |cpu, _| {
+                cpu.regs[1] = 0x8000_0001;
+                cpu.regs[2] = shift;
+            });
+            assert!(matches!(outcome, StepOutcome::Ran));
+            assert_eq!(cpu.regs[0], expected, "shift kind {kind}, amount {shift}");
+            assert_eq!(cpu.cpsr & cpsr::C != 0, carry);
+        }
+    }
+
+    #[test]
+    fn arm_asr_immediate_zero_is_a_sign_filling_shift_by_thirty_two() {
+        // MOVS R0, R1, ASR #32.
+        let (cpu, _, outcome) = run(0xE1B0_0041, |cpu, _| {
+            cpu.regs[1] = 0x8000_0000;
+        });
+        assert!(matches!(outcome, StepOutcome::Ran));
+        assert_eq!(cpu.regs[0], u32::MAX);
+        assert!(cpu.cpsr & cpsr::C != 0);
+    }
+
+    #[test]
     fn mov_immediate_sets_register_and_advances() {
         // MOV R0, #0x42
         let (cpu, _mem, outcome) = run(dp_imm(13, false, 0, 0, 0, 0x42), |_, _| {});
@@ -1907,6 +1942,28 @@ mod tests {
         setup(&mut cpu, &mut mem);
         let outcome = cpu.step(&mut mem);
         (cpu, mem, outcome)
+    }
+
+    #[test]
+    fn thumb_neg_ignores_the_previous_destination() {
+        let (cpu, _, outcome) = run_thumb(0x424B, |cpu, _| {
+            cpu.regs[1] = 1;
+            cpu.regs[3] = 0x1035F8;
+        });
+        assert!(matches!(outcome, StepOutcome::Ran));
+        assert_eq!(cpu.regs[3], u32::MAX);
+        assert_eq!(cpu.cpsr & cpsr::NZCV, cpsr::N);
+    }
+
+    #[test]
+    fn thumb_high_register_add_preserves_condition_flags() {
+        let (cpu, _, outcome) = run_thumb(0x447C, |cpu, _| {
+            cpu.regs[4] = 0x80;
+            cpu.cpsr |= cpsr::Z | cpsr::C | cpsr::V;
+        });
+        assert!(matches!(outcome, StepOutcome::Ran));
+        assert_eq!(cpu.regs[4], CODE + 0x84);
+        assert_eq!(cpu.cpsr & cpsr::NZCV, cpsr::Z | cpsr::C | cpsr::V);
     }
 
     #[test]

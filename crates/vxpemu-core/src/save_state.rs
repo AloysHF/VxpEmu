@@ -11,7 +11,7 @@ use crate::error::VxpError;
 
 const MAGIC: &[u8; 8] = b"VXPEMST\0";
 // Bumped when the serialized machine layout changes.
-const VERSION: u32 = 3;
+const VERSION: u32 = 4;
 const HEADER_SIZE: usize = 24;
 /// Fixed capacity required by the libretro serialization API. Guest RAM
 /// dominates the payload; LZ4 keeps typical snapshots far below the cap.

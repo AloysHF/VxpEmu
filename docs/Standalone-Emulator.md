@@ -28,6 +28,10 @@ and shown in a window. The guest clock runs at the platform frame rate
 on an unsupported instruction or `vm_` call, a warning is logged once and
 the last frame stays on screen.
 
+The frontend reads display hints such as `240x400` from the package name or
+its parent directories. Set `--screen WIDTHxHEIGHT` or `VXP_SCREEN` to choose
+another panel. The default is 240×320.
+
 ### Keyboard
 
 | Host key | Guest key |
@@ -37,8 +41,8 @@ the last frame stays on screen.
 | Z / X | Left / right soft keys |
 | 0–9 | Number keys |
 
-Touchscreen/pen input is not mapped in the window yet; scripted headless
-runs and the libretro core cover keypad interaction for verification.
+Press and drag with the left mouse button to send pen events in guest
+screen coordinates.
 
 ## Package inspection
 
@@ -73,7 +77,7 @@ vxpemu path/to/app.vxp --headless --frames 60
 
 # PNG capture with scripted input
 vxpemu path/to/app.vxp --screenshot shot.png --screenshot-frames 200 \
-  --press 30:lsk --press 65:ok
+  --press 30:lsk --press 65:ok --tap 90:120:160
 
 # CPU trace for bring-up diagnosis
 vxpemu path/to/app.vxp --exec-steps 200 --trace
@@ -86,6 +90,7 @@ vxpemu path/to/app.vxp --exec-steps 200 --trace
   PNG and reports the guest halt reason when execution stops
 - `--press frame:key,...` presses keys on the given frames. Keys: `up`,
   `down`, `left`, `right`, `ok`, `lsk`, `rsk`, `0`-`9`, `star`, `pound`
+- `--tap frame:x:y,...` sends a pen press and release at each screen position
 - `--exec-steps N` runs a CPU-level diagnosis; `--trace` prints each frame's
   registers
 
@@ -94,6 +99,8 @@ To capture a whole corpus, run `scripts/batch-screenshots.ps1
 omitted. Captures go to `tmp/work/batch-screenshots` by default. Set
 `-OutputDirectory` to choose another directory and `-ReportPath` to write
 a JSON report with the capture, input schedule, pixel counts, and halt reason.
+Use `-Press` and `-Tap` to supply keypad and touch schedules for games
+without their own capture recipe.
 
 ## Key mapping
 

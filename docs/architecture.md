@@ -57,8 +57,17 @@ Screen / Keypad / Vfs state   → frontends present one frame per tick
   audio devices, and libretro details live in the frontends only
 - Both frontends advance the guest clock at 30 frames per second
 - The guest receives CREATE and its initial PAINT after callback
-  registration. Key transitions wait when a callback spans multiple frames.
-  Timers and posted messages drive later updates.
+  registration. Key and pen transitions wait when a callback spans multiple
+  frames. Paint-driven titles can receive a follow-up PAINT after their
+  callback returns. Active guest timers drive their own redraws.
+- Layer flushes present the selected canvases in guest-supplied order.
+  Image draws and direct pixel access share the same RGB565 backing store
+  on guest-owned layers. Legacy apps can draw through an implicit primary
+  canvas before they create a screen layer.
+- For fixed-address ELF images, the loader places the boot block and heap
+  after the highest mapped segment address, including zero-initialized
+  storage. The core provides at least 8 MiB of guest RAM for game assets
+  and decode buffers.
 - Error handling uses `thiserror` enums in the core and `anyhow` at the
   frontend boundaries
 - Unsupported `vm_` calls and unimplemented encodings are logged and reported
@@ -78,12 +87,13 @@ is UCS-2. See [VXP Package Format](Vxp-Format.md) for the on-disk layouts.
 - **Standalone** (`crates/vxpemu`): the `vxpemu` binary. Without flags it opens
   a scaled minifb window and maps host keys onto the phone keypad. Headless
   modes (`--info`, `--headless`/`--frames`, `--exec-steps` with optional
-  `--trace`, and `--screenshot-frames`/`--screenshot` with `--press`
-  schedules) drive deterministic package inspection and corpus captures;
-  guest files persist via `--persist-dir`.
+  `--trace`, and `--screenshot-frames`/`--screenshot` with `--press` and
+  `--tap` schedules) drive deterministic package inspection and corpus
+  captures. Guest files persist via `--persist-dir`.
 - **Libretro** (`crates/vxpemu-libretro`): implements the libretro 1 ABI
-  surface; RetroPad buttons map onto the phone keypad. The staticlib target
-  also feeds the EmulatorJS/WASM build.
+  surface and maps RetroPad buttons onto the phone keypad. Both frontends
+  use display dimensions declared in the package path when available.
+  The staticlib target also feeds the EmulatorJS/WASM build.
 
 ## Testing
 
@@ -91,8 +101,8 @@ is UCS-2. See [VXP Package Format](Vxp-Format.md) for the on-disk layouts.
   relocations, tag block decoding, memory, path normalization, the vsprintf
   engine, save states, and ARM/Thumb CPU instruction semantics
 - The libretro integration test links the C entry points by symbol name
-  and checks package loading, RGB565 video, and the RetroPad A and B
-  mappings with a synthetic guest
+  and checks package loading, RGB565 video, panel geometry, and the
+  RetroPad A and B mappings with a synthetic guest
 - Regression tests for runtime bugs assert the semantic outcome of the fix
   and are verified by temporarily reverting the fix
 - Compatibility verification uses the deterministic headless capture

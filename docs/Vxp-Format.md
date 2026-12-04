@@ -93,6 +93,10 @@ clips, and localized strings addressed by resource ids from the code —
 as an ELF section in regular packages and as the dedicated resource part
 of compressed packages.
 
+The guest can reopen the running package through the virtual path returned
+by `vm_get_exec_filename`. That path includes the `.vxp` or `.axf` suffix
+and addresses the original file bytes used for seeking to resource offsets.
+
 ## Companion files
 
 | Extension | Role |

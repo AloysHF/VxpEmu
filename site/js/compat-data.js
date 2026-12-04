@@ -31,7 +31,7 @@ window.VXP_COMPAT = [
     "capture": "width=\"120\" alt=\"贪吃蛇 v1.0.5\"> Frame 120",
     "image": "images/%E8%B4%AA%E5%90%83%E8%9B%87%20v1.0.5.png",
     "status": "Boots",
-    "captureNotes": "Executes beyond its doubleword load and renders a guest diagnostic screen",
+    "captureNotes": "Reaches the Chinese game menu",
     "note": "Gameplay remains unverified"
   }
 ];

@@ -29,6 +29,8 @@ Android, iOS, webOS, and the browser (EmulatorJS) come from the rolling
 - Extensions: `.vxp` (VRE and MRE), `.axf` (VRE 1.x)
 - The core loads content by full path — RetroArch passes the file path and
   the loader needs the extension to pick the ELF layout
+- A resolution hint in the filename or parent directory sets the RGB565
+  panel dimensions. The default is 240×320.
 
 ## Controls
 
@@ -56,11 +58,10 @@ checksum. A state is bound to the package it was saved with and is rejected
 if loaded into different content. Guest file writes persist separately under
 the content save directory (see above).
 
-This build writes save-state format version 3. Earlier development
+This build writes save-state format version 4. Earlier development
 snapshots require the build that created them.
 
 ## Audio
 
-The core declares a standard 44.1 kHz timing rate, but guest audio APIs are
-not implemented yet, so no samples are produced. Audio will be enabled when
-the `vm_` audio bridge lands.
+The core declares a 44.1 kHz timing rate. Mixed audio calls report playback
+unavailable to the guest, which can continue rendering with sound disabled.
