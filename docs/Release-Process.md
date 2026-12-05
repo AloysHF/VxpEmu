@@ -29,8 +29,8 @@ core from the nightly release.
    `display_name` fields in `crates/vxpemu-libretro/vxpemu_libretro.info`
    if needed
 2. Update `docs/Game-Compatibility.md` rows verified since the last tag
-3. Regenerate site data if the compatibility table changed:
-   `scripts/generate-site-data.py`
+3. Update the curated gallery entries in `site/js/main.js` if the featured
+   captures changed
 4. Confirm CI green on `master`
 5. Tag and push: `git tag vX.Y.Z && git push origin vX.Y.Z`
 6. Verify the Release workflow artifacts and notes
