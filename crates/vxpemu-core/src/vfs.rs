@@ -175,7 +175,7 @@ impl Vfs {
     }
 
     /// Resolve a guest path to the key that holds its bytes.
-    fn resolve(&self, path: &str) -> Option<&String> {
+    pub(crate) fn resolve(&self, path: &str) -> Option<&String> {
         let key = Self::normalize(path);
         if let Some(found) = self.files.get_key_value(&key) {
             return Some(found.0);

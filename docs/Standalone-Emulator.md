@@ -69,6 +69,15 @@ runs. Without the flag the machine runs on a purely in-memory file
 system. The RetroArch core persists under the frontend save directory
 automatically.
 
+For NesGo, place your `.nes` file directly in the persistence directory
+and select it when the guest file picker opens. Use the arrow keys and
+Enter or tap the file name. The right soft key cancels. Both tested builds
+show more of the cartridge display with a 320×240 landscape panel.
+
+```bash
+vxpemu path/to/NesGo.vxp --persist-dir path/to/roms --screen 320x240
+```
+
 ## Headless runs
 
 ```bash

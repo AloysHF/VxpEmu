@@ -219,6 +219,11 @@ impl Screen {
         }
     }
 
+    pub(crate) fn fill(&mut self, color: u16) {
+        self.pixels.fill(color);
+        self.dirty = true;
+    }
+
     /// Replace the whole framebuffer (guest-side redraw).
     pub fn blit(&mut self, pixels: &[u16]) {
         self.pixels.clear();

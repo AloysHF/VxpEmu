@@ -58,15 +58,17 @@ far —
 | `0x05` | application version | raw version payload |
 | `0x0F` | RAM requirement | u32 KiB (e.g. 500, 1024) |
 | `0x12` | numeric service string | ASCII digits |
+| `0x27` | optional vendor service configuration | raw text payload |
 
 String payloads are UCS-2-LE on the vast majority of packages (the
 platform default encoding); pure-ASCII payloads are legal in GB18030 as
 well, and VxpEmu sniffs the encoding by the position of NUL bytes rather
 than trusting a charset flag.
 
-`vm_get_vm_tag` reads the application version from the requested virtual
-file. With no destination buffer, it reports the number of bytes required.
-With a buffer, it copies the raw tag payload.
+`vm_get_vm_tag` reads the application version and service configuration
+from the requested virtual file. With no destination buffer, it reports
+the number of bytes required. With a buffer, it copies the raw tag
+payload. A package with no service configuration reports an empty string.
 
 ## Compressed layout
 

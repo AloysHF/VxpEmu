@@ -310,6 +310,11 @@ fn apply_dynamic_relocations(
     Ok(())
 }
 
+enum CanvasTransform {
+    Rotate(u32),
+    Mirror(u32),
+}
+
 /// A drawable RGB565 surface: pixel buffer plus bounds.
 ///
 /// Drawing primitives clip per pixel, so guests may pass coordinates far
@@ -541,6 +546,22 @@ pub enum GuestEvent {
     Timer(u32, u32),
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
+enum FileSelection {
+    Browsing {
+        callback: u32,
+        files: Vec<String>,
+        index: usize,
+    },
+    Returning(u32),
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct OfflineHttps {
+    channel_callback: u32,
+    pending_request: Option<u32>,
+}
+
 /// A guest timer registered through `vm_create_timer[_ex]`.
 #[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 struct GuestTimer {
@@ -697,6 +718,8 @@ pub struct VxpMachine {
     halt: Option<HaltReason>,
     /// Guest metadata captured at load, for frontend display.
     pub boot_info: BootInfo,
+    file_selection: Option<FileSelection>,
+    offline_https: Option<OfflineHttps>,
 }
 
 /// A graphics layer: position, size, and an RGB565 pixel buffer.
@@ -1072,6 +1095,8 @@ impl VxpMachine {
             instructions: 0,
             halt: None,
             boot_info,
+            file_selection: None,
+            offline_https: None,
         })
     }
 
@@ -1185,7 +1210,7 @@ impl VxpMachine {
         }
 
         // Keyboard change detection against the previous frame.
-        if self.keyboard_handler.is_some() {
+        if self.keyboard_handler.is_some() || self.file_selection.is_some() {
             for released in self.last_held.difference(&now_held) {
                 queue.push_back(GuestEvent::Key(key_evt::UP, released.code()));
             }
@@ -1226,6 +1251,28 @@ impl VxpMachine {
             if self.cpu.pc() == IDLE_ADDR {
                 // Whatever callback was running has returned to the marker.
                 self.paint_active = false;
+                if let Some(FileSelection::Returning(ptr)) = self.file_selection {
+                    self.file_selection = None;
+                    self.guest_free(ptr);
+                }
+                if self.file_selection.is_none() {
+                    if let Some((callback, request)) =
+                        self.offline_https.as_mut().and_then(|https| {
+                            https
+                                .pending_request
+                                .take()
+                                .map(|id| (https.channel_callback, id))
+                        })
+                    {
+                        self.cpu.regs[0] = request;
+                        self.cpu.regs[1] = 0;
+                        self.cpu.regs[2] = u32::MAX;
+                        self.cpu.regs[14] = IDLE_ADDR;
+                        self.cpu.set_pc(callback);
+                        budget -= 1;
+                        continue;
+                    }
+                }
                 let Some(event) = queue.pop_front() else {
                     // Idle with nothing left to deliver: the guest is
                     // waiting for the next frame.
@@ -1238,6 +1285,10 @@ impl VxpMachine {
                     break;
                 };
                 budget = budget.saturating_sub(1);
+                if matches!(self.file_selection, Some(FileSelection::Browsing { .. })) {
+                    self.select_file(event);
+                    continue;
+                }
                 match event {
                     GuestEvent::Sys(msg, param) => {
                         let Some(handler) = self.sysevt_handler else {
@@ -1406,7 +1457,98 @@ impl VxpMachine {
                 _ => {}
             }
         }
+        self.draw_file_selector();
         self.frames += 1;
+    }
+
+    fn select_file(&mut self, event: GuestEvent) {
+        let rows = usize::from(self.screen.height().saturating_sub(56) / 20).max(1);
+        let Some(FileSelection::Browsing {
+            callback,
+            files,
+            index,
+        }) = &mut self.file_selection
+        else {
+            return;
+        };
+        let selected = match event {
+            GuestEvent::Key(key_evt::DOWN, code) if code == VxpKey::Up.code() => {
+                *index = index.saturating_sub(1);
+                return;
+            }
+            GuestEvent::Key(key_evt::DOWN, code) if code == VxpKey::Down.code() => {
+                *index = (*index + 1).min(files.len().saturating_sub(1));
+                return;
+            }
+            GuestEvent::Key(key_evt::DOWN, code) if code == VxpKey::Rsk.code() => None,
+            GuestEvent::Key(key_evt::DOWN, code)
+                if code == VxpKey::Ok.code() || code == VxpKey::Lsk.code() =>
+            {
+                let Some(path) = files.get(*index) else {
+                    return;
+                };
+                Some(path)
+            }
+            GuestEvent::Pen(pen_evt::UP, _, y) if y >= 30 => {
+                let row = (y - 30) as usize / 20;
+                let Some(path) = files
+                    .get((*index / rows) * rows + row)
+                    .filter(|_| row < rows)
+                else {
+                    return;
+                };
+                Some(path)
+            }
+            _ => return,
+        };
+        let callback = *callback;
+        let selected = selected.cloned();
+        self.flush_guest_canvases(None);
+        let (ptr, len) = selected.map_or((0, 0), |path| {
+            let path = format!("e:\\{}", path.replace('/', "\\"));
+            let units = path.encode_utf16().chain([0]);
+            let bytes: Vec<u8> = units.flat_map(u16::to_le_bytes).collect();
+            let ptr = self.publish_block(0, &bytes).unwrap_or(0);
+            let len = if ptr != 0 {
+                (bytes.len() / 2 - 1) as u32
+            } else {
+                0
+            };
+            (ptr, len)
+        });
+        self.file_selection = Some(FileSelection::Returning(ptr));
+        self.cpu.regs[0] = ptr;
+        self.cpu.regs[1] = len;
+        self.cpu.regs[14] = IDLE_ADDR;
+        self.cpu.set_pc(callback);
+    }
+
+    fn draw_file_selector(&mut self) {
+        let Some(FileSelection::Browsing { files, index, .. }) = &self.file_selection else {
+            return;
+        };
+        let height = self.screen.height();
+        let rows = usize::from(height.saturating_sub(56) / 20).max(1);
+        let first = (index / rows) * rows;
+        self.screen.fill(0x18c5);
+        self.screen.draw_text("Select a file", 8, 6, 0xffff);
+        if files.is_empty() {
+            self.screen
+                .draw_text("No files in guest storage", 8, 30, 0xffff);
+        }
+        for (row, path) in files.iter().skip(first).take(rows).enumerate() {
+            let y = 30 + row as u16 * 20;
+            if first + row == *index {
+                self.screen.draw_text(">", 8, y, 0xffe0);
+            }
+            self.screen.draw_text(path, 24, y, 0xffff);
+        }
+        self.screen.draw_text(
+            "OK Open    RSK Cancel",
+            8,
+            height.saturating_sub(20),
+            0xffff,
+        );
     }
 
     /// Print the recorded call sites, newest last, when `VXP_BT` is on.
@@ -1813,7 +1955,11 @@ impl VxpMachine {
     /// The smallest fitting block is used so that a long-lived image does not
     /// get stranded in a corner of a much larger freed region.
     fn guest_alloc(&mut self, bytes: u32, limit: u32) -> u32 {
-        let aligned = (bytes + 3) & !3;
+        // The guest heap reserves a minimum payload even for tiny requests.
+        let Some(rounded) = bytes.max(16).checked_add(3) else {
+            return 0;
+        };
+        let aligned = rounded & !3;
         if let Some(index) = self
             .freed_blocks
             .iter()
@@ -2010,10 +2156,11 @@ impl VxpMachine {
         prop[14..16].copy_from_slice(&TRANSPARENT_KEY.to_le_bytes());
         prop[16..20].copy_from_slice(&(pixel_bytes.len() as u32).to_le_bytes());
         let Some(prop_addr) = self.publish_block(0, &prop) else {
+            self.guest_free(canvas);
             return 0;
         };
 
-        self.images.push(ImageEntry {
+        self.register_image(ImageEntry {
             canvas,
             prop: prop_addr,
             width: width as u16,
@@ -2207,9 +2354,10 @@ impl VxpMachine {
         prop[14..16].copy_from_slice(&TRANSPARENT_KEY.to_le_bytes());
         prop[16..20].copy_from_slice(&(bytes as u32).to_le_bytes());
         let Some(prop_addr) = self.publish_block(0, &prop) else {
+            self.guest_free(canvas);
             return 0;
         };
-        self.images.push(ImageEntry {
+        self.register_image(ImageEntry {
             canvas,
             prop: prop_addr,
             width,
@@ -2282,13 +2430,44 @@ impl VxpMachine {
     /// The image whose canvas starts at `canvas`, or whose 1-based index is
     /// `canvas` (some callers pass a small handle instead of the pointer).
     fn image_by_canvas(&self, canvas: u32) -> Option<&ImageEntry> {
-        if let Some(found) = self.images.iter().find(|image| image.canvas == canvas) {
-            return Some(found);
+        self.images.get(self.image_index(canvas)?)
+    }
+
+    fn image_index(&self, canvas: u32) -> Option<usize> {
+        let index = (canvas.checked_sub(1)?) as usize;
+        self.images
+            .iter()
+            .position(|image| image.canvas == canvas)
+            .or_else(|| {
+                self.images
+                    .get(index)
+                    .filter(|image| image.canvas != 0)
+                    .map(|_| index)
+            })
+    }
+
+    fn register_image(&mut self, image: ImageEntry) {
+        if let Some(slot) = self.images.iter_mut().find(|slot| slot.canvas == 0) {
+            *slot = image;
+        } else {
+            self.images.push(image);
         }
-        if canvas == 0 {
-            return None;
+    }
+
+    fn release_image(&mut self, canvas: u32) {
+        let Some(index) = self.image_index(canvas) else {
+            return;
+        };
+        let image = &mut self.images[index];
+        let pixels = image.canvas + VM_CANVAS_DATA_OFFSET;
+        if self.layers.iter().any(|layer| layer.guest_buf == pixels) {
+            return;
         }
-        self.images.get(canvas as usize - 1)
+        let pixel_block = std::mem::take(&mut image.canvas);
+        let property_block = std::mem::take(&mut image.prop);
+        image.pixels = Vec::new();
+        self.guest_free(pixel_block);
+        self.guest_free(property_block);
     }
 
     /// Paint `text` on the canvas named by `buffer`.
@@ -2380,6 +2559,9 @@ impl VxpMachine {
 
     fn image_surface_extent(&self, buffer: u32) -> Option<(u32, i32, i32)> {
         self.images.iter().find_map(|image| {
+            if image.canvas == 0 {
+                return None;
+            }
             let pixels = image.canvas + VM_CANVAS_DATA_OFFSET;
             (buffer == image.canvas || buffer == pixels).then_some((
                 pixels,
@@ -2659,8 +2841,8 @@ impl VxpMachine {
         }
     }
 
-    /// Draw the first frame of a known canvas at a clockwise right angle.
-    fn rotate_blt(&mut self, dst: u32, x: i32, y: i32, src: u32, degrees: u32) {
+    /// Draw the first frame of a known canvas with a rotation or reflection.
+    fn transform_canvas(&mut self, dst: u32, x: i32, y: i32, src: u32, transform: CanvasTransform) {
         let Some((src_ptr, src_w, src_h)) = self.surface_extent(src) else {
             return;
         };
@@ -2672,8 +2854,8 @@ impl VxpMachine {
             .iter()
             .find(|image| image.canvas + VM_CANVAS_DATA_OFFSET == src_ptr)
             .map(|image| image.transparent);
-        let (width, height) = match degrees {
-            90 | 270 => (src_h, src_w),
+        let (width, height) = match transform {
+            CanvasTransform::Rotate(90 | 270) => (src_h, src_w),
             _ => (src_w, src_h),
         };
         let mut source = vec![0; src_w as usize * src_h as usize * 2];
@@ -2681,10 +2863,12 @@ impl VxpMachine {
         for py in y.max(0)..y.saturating_add(height).min(dst_h) {
             for px in x.max(0)..x.saturating_add(width).min(dst_w) {
                 let (dx, dy) = (px - x, py - y);
-                let (sx, sy) = match degrees {
-                    90 => (dy, src_h - dx - 1),
-                    180 => (src_w - dx - 1, src_h - dy - 1),
-                    270 => (src_w - dy - 1, dx),
+                let (sx, sy) = match transform {
+                    CanvasTransform::Rotate(90) => (dy, src_h - dx - 1),
+                    CanvasTransform::Rotate(180) => (src_w - dx - 1, src_h - dy - 1),
+                    CanvasTransform::Rotate(270) => (src_w - dy - 1, dx),
+                    CanvasTransform::Mirror(1) => (src_w - dx - 1, dy),
+                    CanvasTransform::Mirror(2) => (dx, src_h - dy - 1),
                     _ => (dx, dy),
                 };
                 let src_index = (sy as usize * src_w as usize + sx as usize) * 2;
@@ -2785,13 +2969,16 @@ impl VxpMachine {
         }
         while self.layers.len() > active + 1 && handles.contains(&(self.layers.len() - 1)) {
             let layer = self.layers.pop().expect("a merged layer is present");
-            if self.image_surface_extent(layer.guest_buf).is_none()
-                && self.guest_free(layer.guest_buf)
-            {
-                let _ = self
-                    .memory
-                    .write_bytes(layer.guest_buf, &vec![0; layer.buffer.len() * 2]);
-            }
+            self.free_layer_canvas(layer);
+        }
+    }
+
+    fn free_layer_canvas(&mut self, layer: Layer) {
+        if self.image_surface_extent(layer.guest_buf).is_none() && self.guest_free(layer.guest_buf)
+        {
+            let _ = self
+                .memory
+                .write_bytes(layer.guest_buf, &vec![0; layer.buffer.len() * 2]);
         }
     }
 
@@ -3720,8 +3907,13 @@ impl VxpMachine {
             // vm_graphic_delete_layer(VMINT handle) -> success.
             "vm_graphic_delete_layer" => {
                 let h = call.r0 as usize;
-                if h > 0 && h < self.layers.len() {
-                    self.layers.remove(h);
+                if h < self.layers.len() && (h > 0 || !self.implicit_primary) {
+                    let layer = self.layers.remove(h);
+                    self.free_layer_canvas(layer);
+                    if h < self.active_layer {
+                        self.active_layer -= 1;
+                    }
+                    self.active_layer = self.active_layer.min(self.layers.len().saturating_sub(1));
                 }
                 self.cpu.regs[0] = 0;
                 self.cpu.set_pc(self.cpu.regs[14]);
@@ -3914,9 +4106,34 @@ impl VxpMachine {
                 self.cpu.set_pc(self.cpu.regs[14]);
                 return ApiDispatch::Continue;
             }
+            "vm_https_register_wps_cntxt_and_callback" => {
+                self.cpu.regs[0] = if call.r1 != 0 {
+                    self.offline_https = Some(OfflineHttps {
+                        channel_callback: call.r1,
+                        pending_request: None,
+                    });
+                    0
+                } else {
+                    u32::MAX
+                };
+                self.cpu.set_pc(self.cpu.regs[14]);
+                return ApiDispatch::Continue;
+            }
+            "vm_https_send_set_channel_req" => {
+                self.cpu.regs[0] = match &mut self.offline_https {
+                    Some(https) if https.pending_request.is_none() => {
+                        https.pending_request = Some(call.r0);
+                        0
+                    }
+                    _ => u32::MAX,
+                };
+                self.cpu.set_pc(self.cpu.regs[14]);
+                return ApiDispatch::Continue;
+            }
             "vm_tcp_connect"
             | "vm_tcp_connect_nb"
             | "vm_asyn_http_req"
+            | "vm_get_default_apn_info"
             | "vm_open_wap_url"
             | "vm_get_host_by_name" => {
                 log::debug!("network service unavailable: {name}");
@@ -4041,9 +4258,39 @@ impl VxpMachine {
             | "vm_init_window_system"
             | "vm_graph_initialize"
             | "vm_graph_clean"
-            | "vm_graph_release_surface"
-            | "vm_selector_run" => {
+            | "vm_graph_release_surface" => {
                 self.cpu.regs[0] = 0;
+                self.cpu.set_pc(self.cpu.regs[14]);
+                return ApiDispatch::Continue;
+            }
+            "vm_selector_run" => {
+                if call.r0 == 0 && call.r2 != 0 && self.file_selection.is_none() {
+                    let directory = self.read_guest_path(call.r1, 260);
+                    let normalized_directory = self.vfs.debug_key(&directory);
+                    let normalized = normalized_directory.trim_end_matches('/');
+                    let pattern = if normalized.is_empty() {
+                        "*".to_owned()
+                    } else {
+                        format!("{normalized}/*")
+                    };
+                    let executable = self.vfs.resolve(&Self::exec_filename(&self.package));
+                    let files = self
+                        .vfs
+                        .find(&pattern)
+                        .into_iter()
+                        .map(|(path, _)| path)
+                        .filter(|path| Some(path) != executable)
+                        .collect();
+                    self.file_selection = Some(FileSelection::Browsing {
+                        callback: call.r2,
+                        files,
+                        index: 0,
+                    });
+                    self.cpu.regs[0] = 0;
+                } else {
+                    log::debug!("file selector unavailable for type {:#x}", call.r0);
+                    self.cpu.regs[0] = u32::MAX;
+                }
                 self.cpu.set_pc(self.cpu.regs[14]);
                 return ApiDispatch::Continue;
             }
@@ -4678,13 +4925,8 @@ impl VxpMachine {
                 self.cpu.set_pc(self.cpu.regs[14]);
                 return ApiDispatch::Continue;
             }
-            // vm_graphic_release_canvas(handle): drop the layer's guest
-            // buffer reference; the layer itself is released by
-            // vm_graphic_delete_layer.
-            "vm_graphic_release_canvas" => {
-                if let Some(layer) = self.layers.get_mut(call.r0 as usize) {
-                    layer.guest_buf_used = false;
-                }
+            "vm_graphic_release_canvas" | "vm_graphic_release_canvas_ex" => {
+                self.release_image(call.r0);
                 self.cpu.regs[0] = 0;
                 self.cpu.set_pc(self.cpu.regs[14]);
                 return ApiDispatch::Continue;
@@ -4845,25 +5087,29 @@ impl VxpMachine {
                 self.cpu.set_pc(self.cpu.regs[14]);
                 return ApiDispatch::Continue;
             }
-            "vm_graphic_rotate" => {
-                if call.r0 != 0 && call.r3 != 0 && self.stack_word(0) == Some(0) {
-                    self.rotate_blt(
+            "vm_graphic_rotate" | "vm_graphic_mirror" => {
+                // The firmware accepts both 0 and 1 for the first frame.
+                if call.r0 != 0 && call.r3 != 0 && matches!(self.stack_word(0), Some(0 | 1)) {
+                    let mode = self.stack_word(1).unwrap_or(0);
+                    let transform = if name == "vm_graphic_rotate" {
+                        CanvasTransform::Rotate(mode)
+                    } else {
+                        CanvasTransform::Mirror(mode)
+                    };
+                    self.transform_canvas(
                         call.r0,
                         call.r1 as i32,
                         call.r2 as i32,
                         call.r3,
-                        self.stack_word(1).unwrap_or(0),
+                        transform,
                     );
                 }
                 self.cpu.regs[0] = 0;
                 self.cpu.set_pc(self.cpu.regs[14]);
                 return ApiDispatch::Continue;
             }
-            // vm_graphic_mirror(VMINT* dst, VMINT x, VMINT y, VMINT* src,
-            // VMINT width, VMINT height) copies a source rectangle onto the
-            // destination flipped left-to-right, which is how titles that
-            // only carry one facing of a sprite draw the other one.
-            "vm_graphic_mirror" | "vm_graph_mirror" => {
+            // Legacy rectangle-based horizontal mirror.
+            "vm_graph_mirror" => {
                 let (w, h) = (
                     self.stack_word(0).unwrap_or(0) as i32,
                     self.stack_word(1).unwrap_or(0) as i32,
@@ -4880,7 +5126,7 @@ impl VxpMachine {
                     self.stack_word(2).unwrap_or(0),
                     self.stack_word(3).unwrap_or(0),
                 );
-                let alpha = self.stack_word(4).unwrap_or(0xFF).min(0xFF) as u8;
+                let alpha = self.stack_word(5).unwrap_or(0xFF).min(0xFF) as u8;
                 self.guest_blt(
                     call.r0,
                     call.r1 as i32,
@@ -5421,7 +5667,12 @@ impl VxpMachine {
                 self.cpu.set_pc(self.cpu.regs[14]);
                 return ApiDispatch::Continue;
             }
-            "vm_get_vm_tag" if call.r1 as usize == crate::tags::TAG_VERSION => {
+            "vm_get_vm_tag"
+                if matches!(
+                    call.r1 as usize,
+                    crate::tags::TAG_VERSION | crate::tags::TAG_SERVICE_CONFIG
+                ) =>
+            {
                 let path = self.read_guest_path(call.r0, 260);
                 let result: Result<i32, i32> = (|| {
                     let file = self.vfs.read(&path).map_err(|_| -1)?;
@@ -5429,7 +5680,12 @@ impl VxpMachine {
                         .ok()
                         .flatten()
                         .ok_or(-2)?;
-                    let data = tags.get(crate::tags::TAG_VERSION).ok_or(-3)?;
+                    let data = match tags.get(call.r1 as usize) {
+                        Some(data) => data,
+                        // The optional service text has no settings when omitted.
+                        None if call.r1 as usize == crate::tags::TAG_SERVICE_CONFIG => &[0],
+                        None => return Err(-3),
+                    };
                     if call.r2 != 0 {
                         let capacity = self.memory.read32(call.r3).map_err(|_| -4)?;
                         if (capacity as usize) < data.len()
@@ -6510,6 +6766,129 @@ mod tests {
     }
 
     #[test]
+    fn default_apn_query_reports_that_no_network_is_configured() {
+        let mut machine = test_machine();
+        call(&mut machine, "vm_get_default_apn_info", 0, 0, 0, 0);
+        assert_eq!(machine.cpu.regs[0], u32::MAX);
+    }
+
+    #[test]
+    fn offline_https_channel_reports_failure_through_its_callback() {
+        let mut machine = test_machine();
+        let callback = machine.cpu.pc() + 0x100;
+        let output = machine.heap_cursor;
+        machine.cpu.regs[8] = output;
+        for (index, word) in [0xe888_0007, 0xe12f_ff1e].into_iter().enumerate() {
+            machine
+                .memory
+                .write32(callback + index as u32 * 4, word)
+                .unwrap();
+        }
+        call(
+            &mut machine,
+            "vm_https_register_wps_cntxt_and_callback",
+            1,
+            callback,
+            0,
+            0,
+        );
+        assert_eq!(machine.cpu.regs[0], 0);
+        call(&mut machine, "vm_https_send_set_channel_req", 42, 0, 0, 0);
+        assert_eq!(machine.cpu.regs[0], 0);
+        assert_eq!(machine.memory.read32(output).unwrap(), 0);
+        machine.cpu.set_pc(IDLE_ADDR);
+        machine.run_frame();
+        assert_eq!(machine.memory.read32(output).unwrap(), 42);
+        assert_eq!(machine.memory.read32(output + 4).unwrap(), 0);
+        assert_eq!(machine.memory.read32(output + 8).unwrap(), u32::MAX);
+    }
+
+    #[test]
+    fn file_selector_displays_files_and_delivers_the_selected_wide_path() {
+        let mut machine = test_machine();
+        machine.vfs.write("sample.nes", vec![0]);
+        let callback = machine.cpu.pc() + 0x100;
+        let result = machine.heap_cursor;
+        machine.cpu.regs[8] = result;
+        for (index, word) in [0xe590_2000, 0xe588_2000, 0xe588_1004, 0xe12f_ff1e]
+            .into_iter()
+            .enumerate()
+        {
+            machine
+                .memory
+                .write32(callback + index as u32 * 4, word)
+                .unwrap();
+        }
+        call(&mut machine, "vm_selector_run", 0, 0, callback, 0);
+        assert_eq!(machine.cpu.regs[0], 0);
+        machine.cpu.set_pc(IDLE_ADDR);
+        machine.run_frame();
+        assert!(machine.screen.pixels().contains(&0xffff));
+        machine.keypad_mut().press(VxpKey::Ok);
+        machine.run_frame();
+        assert_eq!(machine.memory.read32(result).unwrap(), 0x003a0065);
+        assert_eq!(machine.memory.read32(result + 4).unwrap(), 13);
+    }
+
+    #[test]
+    fn releasing_a_canvas_reclaims_its_pixels_and_frame_properties() {
+        let mut machine = test_machine();
+        let first = machine.create_canvas(8, 8);
+        let first_prop = machine.image_by_canvas(first).unwrap().prop;
+        let other = machine.create_canvas(4, 4);
+        call(&mut machine, "vm_graphic_release_canvas", first, 0, 0, 0);
+        assert!(machine.image_by_canvas(first).is_none());
+        assert!(machine.image_by_canvas(other).is_some());
+        assert_eq!(machine.create_canvas(8, 8), first);
+        assert_eq!(machine.image_by_canvas(first).unwrap().prop, first_prop);
+        assert_eq!(machine.images.len(), 2);
+    }
+
+    #[test]
+    fn deleting_the_only_explicit_layer_releases_its_guest_canvas() {
+        let mut machine = test_machine();
+        machine.add_layer(0, 0, 8, 8, u32::MAX, None);
+        let first_canvas = machine.layers[0].guest_buf;
+        machine.memory.write16(first_canvas, 0xffff).unwrap();
+        call(&mut machine, "vm_graphic_delete_layer", 0, 0, 0, 0);
+        assert!(machine.layers.is_empty());
+        assert_eq!(machine.add_layer(0, 0, 8, 8, u32::MAX, None), 0);
+        assert_eq!(machine.layers[0].guest_buf, first_canvas);
+        assert_eq!(machine.memory.read16(first_canvas).unwrap(), 0);
+    }
+
+    #[test]
+    fn small_guest_allocations_reserve_the_allocator_minimum() {
+        let mut machine = test_machine();
+        call(&mut machine, "vm_malloc", 4, 0, 0, 0);
+        let object = machine.cpu.regs[0];
+        machine.memory.write32(object + 8, 0x12345678).unwrap();
+        call(&mut machine, "vm_calloc", 12, 0, 0, 0);
+        assert!(machine.cpu.regs[0] >= object + 16);
+        assert_eq!(machine.memory.read32(object + 8).unwrap(), 0x12345678);
+    }
+
+    #[test]
+    fn package_service_tag_returns_the_stored_payload() {
+        let mut machine = test_machine();
+        let path = machine.heap_cursor;
+        let size = path + 64;
+        let dst = size + 4;
+        let mut file = vec![0; 8];
+        for word in [0x27u32, 4, 0x007c3200, 0, 0, 8, 0, 0] {
+            file.extend_from_slice(&word.to_le_bytes());
+        }
+        machine.vfs.write("sample.vxp", file);
+        machine.write_guest_ucs2(path, "e:\\sample.vxp", 32);
+        call(&mut machine, "vm_get_vm_tag", path, 0x27, 0, size);
+        assert_eq!(machine.cpu.regs[0], 1);
+        assert_eq!(machine.memory.read32(size).unwrap(), 4);
+        call(&mut machine, "vm_get_vm_tag", path, 0x27, dst, size);
+        assert_eq!(machine.cpu.regs[0], 0);
+        assert_eq!(machine.memory.read32(dst).unwrap(), 0x007c3200);
+    }
+
+    #[test]
     fn package_version_tag_can_be_queried_and_read_through_the_vfs() {
         let mut machine = test_machine();
         let path = machine.heap_cursor;
@@ -6527,6 +6906,12 @@ mod tests {
         call(&mut machine, "vm_get_vm_tag", path, 5, dst, size);
         assert_eq!(machine.cpu.regs[0], 0);
         assert_eq!(machine.memory.read32(dst).unwrap(), 0x01020304);
+        call(&mut machine, "vm_get_vm_tag", path, 0x27, 0, size);
+        assert_eq!(machine.cpu.regs[0], 1);
+        assert_eq!(machine.memory.read32(size).unwrap(), 1);
+        call(&mut machine, "vm_get_vm_tag", path, 0x27, dst, size);
+        assert_eq!(machine.cpu.regs[0], 0);
+        assert_eq!(machine.memory.read8(dst).unwrap(), 0);
     }
 
     #[test]
@@ -6718,6 +7103,26 @@ mod tests {
     }
 
     #[test]
+    fn extended_blit_reads_opacity_after_the_frame_index() {
+        let mut machine = test_machine();
+        let src = machine.create_canvas(1, 1);
+        let base = machine.lend_primary_canvas();
+        machine
+            .memory
+            .write16(src + VM_CANVAS_DATA_OFFSET, 0xf800)
+            .unwrap();
+        let stack = machine.cpu.regs[13];
+        for (index, word) in [0, 0, 1, 1, 0, 255].into_iter().enumerate() {
+            machine
+                .memory
+                .write32(stack + index as u32 * 4, word)
+                .unwrap();
+        }
+        call(&mut machine, "vm_graphic_blt_ex", base, 0, 0, src);
+        assert_eq!(machine.memory.read16(base).unwrap(), 0xf800);
+    }
+
+    #[test]
     fn direct_blit_uses_canvas_pixels_stride_and_transparency() {
         let mut machine = test_machine();
         let src = machine.create_canvas(3, 2);
@@ -6765,6 +7170,34 @@ mod tests {
         call(&mut machine, "vm_graphic_get_layer_buffer", 1, 0, 0, 0);
         assert_eq!(machine.cpu.regs[0], overlay);
         assert_eq!(machine.memory.read16(overlay).unwrap(), 0);
+    }
+
+    #[test]
+    fn mirrored_canvas_uses_the_requested_axis_and_transparency() {
+        let mut machine = test_machine();
+        let src = machine.create_canvas(2, 2);
+        let dst = machine.lend_primary_canvas();
+        for (index, color) in [1, 2, 3, TRANSPARENT_KEY].into_iter().enumerate() {
+            machine
+                .memory
+                .write16(src + VM_CANVAS_DATA_OFFSET + index as u32 * 2, color)
+                .unwrap();
+        }
+        let stack = machine.cpu.regs[13];
+        machine.memory.write32(stack, 0).unwrap();
+        machine.memory.write32(stack + 4, 1).unwrap();
+        call(&mut machine, "vm_graphic_mirror", dst, 0, 0, src);
+        assert_eq!(machine.memory.read16(dst).unwrap(), 2);
+        assert_eq!(machine.memory.read16(dst + 2).unwrap(), 1);
+        assert_eq!(machine.memory.read16(dst + 480).unwrap(), 0);
+        assert_eq!(machine.memory.read16(dst + 482).unwrap(), 3);
+        machine.memory.write32(stack, 1).unwrap();
+        machine.memory.write32(stack + 4, 2).unwrap();
+        call(&mut machine, "vm_graphic_mirror", dst, 2, 0, src);
+        assert_eq!(machine.memory.read16(dst + 4).unwrap(), 3);
+        assert_eq!(machine.memory.read16(dst + 6).unwrap(), 0);
+        assert_eq!(machine.memory.read16(dst + 484).unwrap(), 1);
+        assert_eq!(machine.memory.read16(dst + 486).unwrap(), 2);
     }
 
     #[test]

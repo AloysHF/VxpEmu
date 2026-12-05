@@ -74,6 +74,8 @@ VxpEmu uses the `vxpemu` command, crates and libretro core identifiers.
 - **Guest file persistence** — `--persist-dir` loads save files at boot and
   writes guest changes back immediately; the libretro core uses the frontend
   save directory
+- **Guest file selection** — applications such as NesGo can open files from
+  guest storage with the keypad or by tapping a file name
 - **Libretro core** — loads content, dispatches RetroPad input, presents the
   guest framebuffer, and supports content-bound save states
     (bincode + LZ4 + CRC32)

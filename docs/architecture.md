@@ -69,13 +69,16 @@ Screen / Keypad / Vfs state   → frontends present one frame per tick
   on guest-owned layers. Legacy apps can draw through an implicit primary
   canvas before they create a screen layer. A resource-ID blit calls the
   guest's registered provider for the encoded bitmap. Direct-draw tiling
-  reuses the regular canvas blitter. Right-angle rotation of a canvas's
-  first frame preserves color-key transparency.
+  reuses the regular canvas blitter. Canvas rotation and mirroring
+  preserve color-key transparency. Extended blits read
+  opacity after the frame index. Releasing a detached canvas returns its
+  pixel and frame property allocations to the guest heap.
 - For fixed-address ELF images, the loader places the boot block and heap
   after the highest mapped segment address, including zero-initialized
   storage. The core provides at least 8 MiB of guest RAM for game assets
   and decode buffers. `vm_get_malloc_stat` returns a guest-readable record
   for the total, used, and free bytes in the current heap.
+  Small heap allocations reserve at least 16 bytes.
 - `vm_create_service` reports that the handset daemon is unavailable, so
   guests can use their own fallback paths.
 - System and removable drive queries return the character values `c` and
@@ -85,6 +88,10 @@ Screen / Keypad / Vfs state   → frontends present one frame per tick
   reports an empty installed-package list.
 - Opening a new file in a creation mode creates the empty file immediately.
   A read before the first write returns end-of-file.
+- The guest file picker lists files in the requested virtual directory.
+  It delivers the selected UCS-2 path after the guest returns to idle.
+- Legacy HTTPS channel setup returns an asynchronous failure when the
+  guest asks to open a channel. The network bridge has no transport.
 - Error handling uses `thiserror` enums in the core and `anyhow` at the
   frontend boundaries
 - Unsupported `vm_` calls and unimplemented encodings are logged and reported

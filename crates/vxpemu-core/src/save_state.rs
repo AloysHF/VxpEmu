@@ -11,7 +11,8 @@ use crate::error::VxpError;
 
 const MAGIC: &[u8; 8] = b"VXPEMST\0";
 // Bumped when the serialized machine layout changes.
-const VERSION: u32 = 4;
+const VERSION: u32 = 5;
+const VERSION_BEFORE_FILE_SELECTOR: u32 = 4;
 const HEADER_SIZE: usize = 24;
 /// Fixed capacity required by the libretro serialization API. Guest RAM
 /// dominates the payload; LZ4 keeps typical snapshots far below the cap.
@@ -61,7 +62,7 @@ pub fn decode_machine(input: &[u8], expected_content_crc32: u32) -> Result<VxpMa
         return Err(VxpError::SaveState("save-state bad signature".to_string()));
     }
     let version = u32::from_le_bytes(input[8..12].try_into().unwrap());
-    if version != VERSION {
+    if version != VERSION && version != VERSION_BEFORE_FILE_SELECTOR {
         return Err(VxpError::SaveState(format!(
             "save-state unsupported version {version}"
         )));
@@ -88,8 +89,12 @@ pub fn decode_machine(input: &[u8], expected_content_crc32: u32) -> Result<VxpMa
             "save-state checksum mismatch".to_string(),
         ));
     }
-    let decoded = lz4_flex::decompress(payload, MAX_DECODED_SIZE)
+    let mut decoded = lz4_flex::decompress(payload, MAX_DECODED_SIZE)
         .map_err(|_| VxpError::SaveState("save-state decompress failed".to_string()))?;
+    if version == VERSION_BEFORE_FILE_SELECTOR {
+        // The selector and HTTPS state are trailing Options. Bincode encodes None as 0.
+        decoded.extend_from_slice(&[0, 0]);
+    }
     let machine: VxpMachine = bincode::deserialize(&decoded)
         .map_err(|_| VxpError::SaveState("save-state decode failed".to_string()))?;
     Ok(machine)
@@ -139,6 +144,24 @@ mod tests {
         assert_eq!(restored.frames(), machine.frames());
         assert_eq!(restored.cpu().regs, machine.cpu().regs);
         assert_eq!(content_crc32(&restored), crc);
+    }
+
+    #[test]
+    fn reads_snapshots_saved_before_the_file_selector() {
+        let machine = test_machine();
+        let mut old_layout = bincode::serialize(&machine).unwrap();
+        assert_eq!(old_layout.pop(), Some(0));
+        assert_eq!(old_layout.pop(), Some(0));
+        let payload = lz4_flex::compress(&old_layout);
+        let crc = content_crc32(&machine);
+        let mut state = MAGIC.to_vec();
+        state.extend_from_slice(&VERSION_BEFORE_FILE_SELECTOR.to_le_bytes());
+        state.extend_from_slice(&crc.to_le_bytes());
+        state.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+        state.extend_from_slice(&crc32fast::hash(&payload).to_le_bytes());
+        state.extend_from_slice(&payload);
+        let restored = decode_machine(&state, crc).unwrap();
+        assert_eq!(restored.cpu().regs, machine.cpu().regs);
     }
 
     #[test]

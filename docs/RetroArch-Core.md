@@ -58,8 +58,8 @@ checksum. A state is bound to the package it was saved with and is rejected
 if loaded into different content. Guest file writes persist separately under
 the content save directory (see above).
 
-This build writes save-state format version 4. Earlier development
-snapshots require the build that created them.
+This build writes save-state format version 5 and also reads version 4.
+Version 5 saves the guest file picker and pending HTTPS channel results.
 
 ## Audio
 

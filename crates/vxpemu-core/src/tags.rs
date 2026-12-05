@@ -30,6 +30,8 @@ const MAX_TAGS: usize = 4096;
 pub const TAG_NAME: usize = 0x04;
 /// Application version tag.
 pub const TAG_VERSION: usize = 0x05;
+/// Vendor service configuration.
+pub const TAG_SERVICE_CONFIG: usize = 0x27;
 /// RAM requirement tag, in KiB.
 pub const TAG_RAM_KB: usize = 0x0F;
 
