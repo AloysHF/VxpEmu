@@ -1,97 +1,297 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="zh-CN">
 <head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>VxpEmu — VRE/MRE (.vxp) emulator</title>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>VxpEmu — 让功能机游戏重新亮起屏幕</title>
+  <meta name="description" content="用 Rust 编写的 Vogins VRE 与 MediaTek MRE 功能机应用模拟器。真实执行 .axf / .vxp 中的 ARM 代码，提供确定性截图、RetroArch 核心与浏览器在线试玩。">
+  <meta name="theme-color" content="#f5f2e9">
   <link rel="icon" type="image/png" href="res/logo.png">
   <link rel="stylesheet" href="css/style.css">
 </head>
 <body>
-  <header class="hero">
-    <img class="hero-banner" src="res/logo-banner.png" alt="VxpEmu logo banner">
-    <h1>VxpEmu</h1>
-    <p class="tagline">
-      A Rust emulator for the Vogins VRE and MediaTek MRE feature-phone
-      application platforms — the download-and-run ecosystem behind a
-      generation of MTK-based phones.
-    </p>
-    <p class="links">
-      <a href="play.html">Play in browser</a>
-      <a href="https://github.com/AloysHF/VxpEmu">GitHub</a>
-      <a href="https://github.com/AloysHF/VxpEmu/releases">Releases</a>
-      <a href="https://discord.gg/E4SQjXUkZy">Discord</a>
-    </p>
-  </header>
 
-  <main>
-    <section>
-      <h2>Status</h2>
-      <p>
-        Experimental (0.1.0). Scripted gameplay is verified for VRE
-        <code>.axf</code> and MRE <code>.vxp</code> titles in the desktop
-        and libretro builds. Check the
-        <a href="https://github.com/AloysHF/VxpEmu/blob/master/docs/Game-Compatibility.md">compatibility list</a>
-        for tested titles and reproduction steps.
-      </p>
-    </section>
+  <!-- ====== NAV ====== -->
+  <nav id="navbar">
+    <div class="nav-inner">
+      <a href="#top" class="nav-brand">
+        <img src="res/logo-banner.png" alt="VxpEmu" height="28">
+      </a>
+      <div class="nav-links">
+        <a href="#about" data-i18n="nav.about">平台简介</a>
+        <a href="#features" data-i18n="nav.features">核心特性</a>
+        <a href="#gallery" data-i18n="nav.gallery">游戏画廊</a>
+        <a href="#architecture" data-i18n="nav.arch">技术架构</a>
+        <a href="#quickstart" data-i18n="nav.quickstart">快速开始</a>
+        <a href="play.html" class="nav-play" data-i18n="nav.play">在线试玩</a>
+        <button id="lang-toggle" class="lang-toggle" aria-label="Switch language">EN</button>
+        <a class="nav-github" href="https://github.com/AloysHF/VxpEmu" target="_blank" rel="noopener">GitHub ↗</a>
+      </div>
+      <button class="nav-burger" aria-label="Toggle menu"><span></span><span></span><span></span></button>
+    </div>
+  </nav>
 
-    <section id="compat">
-      <h2>Compatibility gallery</h2>
-      <div id="compat-list"><p>Loading compatibility data…</p></div>
-    </section>
+  <!-- ====== HERO ====== -->
+  <section id="top" class="hero">
+    <div class="hero-grid">
+      <div class="hero-copy">
+        <p class="eyebrow"><span class="led"></span> VRE / MRE APPLICATION EMULATOR · 2009—</p>
+        <h1 data-i18n="hero.title">让功能机上的游戏<br><span class="accent">重新亮起屏幕</span></h1>
+        <p class="lead" data-i18n="hero.lead">
+          VxpEmu 用 Rust 真实执行 <code>.axf</code> 与 <code>.vxp</code> 中的 ARM/Thumb 代码并桥接
+          <code>vm_</code> 服务。同一套核心驱动桌面窗口、RetroArch 核心与浏览器核心。
+        </p>
+        <div class="hero-actions">
+          <a class="btn btn-play" href="play.html" data-i18n="hero.play">▶ 在线试玩</a>
+          <a class="btn btn-primary" href="https://github.com/AloysHF/VxpEmu/releases/latest" target="_blank" rel="noopener" data-i18n="hero.download">下载 Release</a>
+          <a class="btn btn-secondary" href="https://github.com/AloysHF/VxpEmu" target="_blank" rel="noopener" data-i18n="hero.source">查看源码 ↗</a>
+        </div>
+        <div class="hero-badges">
+          <img src="https://img.shields.io/github/v/release/AloysHF/VxpEmu?style=for-the-badge" alt="Release">
+          <img src="https://img.shields.io/badge/license-GPL%203.0-blue?style=for-the-badge" alt="License">
+          <img src="https://img.shields.io/github/downloads/AloysHF/VxpEmu/total?style=for-the-badge&label=downloads" alt="Downloads">
+          <img src="https://sonarcloud.io/api/project_badges/measure?project=AloysHF_VxpEmu&metric=alert_status&style=for-the-badge" alt="Quality Gate">
+        </div>
+      </div>
+      <div class="hero-panel">
+        <div class="panel-head">
+          <span class="panel-squares" aria-hidden="true"><i></i><i></i><i></i></span>
+          <span data-i18n="hero.panel">CAPTURE · 240×320 RGB565</span>
+        </div>
+        <div class="panel-screen">
+          <img id="hero-shot" alt="VxpEmu running a VXP application" loading="lazy">
+          <span class="screen-corner tl"></span><span class="screen-corner br"></span>
+        </div>
+        <div class="panel-foot">
+          <span>扑鱼达人_240x320_SC.vxp</span>
+          <span class="panel-status"><span class="led"></span> RUNNING</span>
+        </div>
+      </div>
+    </div>
+  </section>
 
-    <section>
-      <h2>Documentation</h2>
-      <ul>
-        <li><a href="https://github.com/AloysHF/VxpEmu/blob/master/docs/architecture.md">Architecture</a></li>
-        <li><a href="https://github.com/AloysHF/VxpEmu/blob/master/docs/Vxp-Format.md">VXP Package Format</a></li>
-        <li><a href="https://github.com/AloysHF/VxpEmu/blob/master/docs/Game-Compatibility.md">Game Compatibility</a></li>
-        <li><a href="https://github.com/AloysHF/VxpEmu/blob/master/docs/Standalone-Emulator.md">Standalone Emulator</a></li>
-        <li><a href="https://github.com/AloysHF/VxpEmu/blob/master/docs/RetroArch-Core.md">RetroArch Core</a></li>
-        <li><a href="https://github.com/AloysHF/VxpEmu/blob/master/docs/EmulatorJS-Core.md">EmulatorJS Core</a></li>
-        <li><a href="https://github.com/AloysHF/VxpEmu/blob/master/docs/Android-Libretro-Core.md">Android Core</a></li>
-        <li><a href="https://github.com/AloysHF/VxpEmu/blob/master/docs/iOS-Libretro-Core.md">iOS Core</a></li>
-      </ul>
-    </section>
-  </main>
+  <!-- ====== ABOUT ====== -->
+  <section id="about" class="section section-alt">
+    <div class="container">
+      <h2 class="section-title" data-i18n="about.title">什么是 VRE / MRE？</h2>
+      <div class="about-grid">
+        <p class="about-text" data-i18n="about.p1">
+          VRE 与 MRE 是功能机上的应用运行时。应用以 <strong>.axf</strong> ELF 或 <strong>.vxp</strong>
+          包分发，内含位置无关的 ARM 机器码、资源与 UCS-2 文本，启动时通过
+          <code>vm_get_sym_entry</code> 解析平台 API。两代平台共享不少设计，但容器与启动约定不同；
+          支持范围以兼容性记录为准。
+        </p>
+        <div class="about-flow">
+          <div class="flow-node"><span>01</span><b data-i18n="about.vre">Vogins VRE</b><small>.axf · ELF</small></div>
+          <div class="flow-arrow">→</div>
+          <div class="flow-node"><span>02</span><b data-i18n="about.mre">MediaTek MRE</b><small>.vxp · tag block</small></div>
+          <div class="flow-arrow">→</div>
+          <div class="flow-node highlight"><span>03</span><b>VxpEmu</b><small data-i18n="about.emuSub">Rust 解释器</small></div>
+        </div>
+      </div>
+    </div>
+  </section>
 
-  <footer>
-    <img class="footer-logo" src="res/logo.png" alt="VxpEmu logo" width="44" height="44">
-    <p>GPL-3.0-or-later. Not affiliated with Vogins or MediaTek.</p>
+  <!-- ====== STATS ====== -->
+  <section id="stats" class="section">
+    <div class="container stats-grid">
+      <div class="stat">
+        <div class="stat-num" data-count="332">0</div>
+        <div class="stat-label" data-i18n="stats.captures">已记录包体</div>
+        <div class="stat-sub" data-i18n="stats.capturesSub">29 AXF + 303 VXP</div>
+      </div>
+      <div class="stat">
+        <div class="stat-num" data-count="331">0</div>
+        <div class="stat-label" data-i18n="stats.screens">兼容性截图</div>
+        <div class="stat-sub" data-i18n="stats.screensSub">逐包复现与像素测量</div>
+      </div>
+      <div class="stat">
+        <div class="stat-num" data-count="2">0</div>
+        <div class="stat-label" data-i18n="stats.platforms">应用平台</div>
+        <div class="stat-sub" data-i18n="stats.platformsSub">VRE · MRE</div>
+      </div>
+      <div class="stat">
+        <div class="stat-num" data-count="3">0</div>
+        <div class="stat-label" data-i18n="stats.frontends">运行前端</div>
+        <div class="stat-sub" data-i18n="stats.frontendsSub">桌面 · RetroArch · 浏览器</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ====== PLAY ONLINE ====== -->
+  <section id="play" class="section section-alt">
+    <div class="container">
+      <div class="play-cta">
+        <div class="play-cta-cover">
+          <img src="https://raw.githubusercontent.com/AloysHF/VxpEmu/master/docs/images/%E6%9E%81%E5%93%81%E9%A3%9E%E8%BD%A6%20Need%20For%20Speed%20240x320.png" alt="Need for Speed capture" loading="lazy">
+        </div>
+        <div class="play-cta-body">
+          <span class="play-cta-badge" data-i18n="play.badge">无需安装 · 浏览器直接运行</span>
+          <h2 data-i18n="play.title">在线试玩 VRE / MRE 应用</h2>
+          <p data-i18n="play.desc">选择本机的 .vxp 或 .axf 文件，即可在浏览器中运行。文件以 blob URL 加载，不会上传到服务器。</p>
+          <a class="btn btn-play" href="play.html" data-i18n="play.button">▶ 开始试玩</a>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ====== FEATURES ====== -->
+  <section id="features" class="section">
+    <div class="container">
+      <h2 class="section-title" data-i18n="features.title">核心特性</h2>
+      <p class="section-sub" data-i18n="features.sub">解释执行真实客机代码，而不是播放资源预览</p>
+      <div class="features-grid">
+        <article class="feature-card">
+          <div class="feature-icon">[CPU]</div>
+          <h3 data-i18n="features.cpu">ARM / Thumb 解释器</h3>
+          <p data-i18n="features.cpuDesc">纯 Rust 的 ARMv5TE 与 Thumb 解释执行，含 interworking 分支、块传输与类型化停机。</p>
+        </article>
+        <article class="feature-card">
+          <div class="feature-icon">[API]</div>
+          <h3 data-i18n="features.bridge">vm_ 服务桥</h3>
+          <p data-i18n="features.bridgeDesc">按符号解析平台调用，桥接屏幕、输入、文件、内存、定时器、文本与图形服务。</p>
+        </article>
+        <article class="feature-card">
+          <div class="feature-icon">[LD]</div>
+          <h3 data-i18n="features.loader">双代包加载器</h3>
+          <p data-i18n="features.loaderDesc">读取 VRE .axf ELF 与 MRE .vxp 标签块，直接从 zlib 或 LZMA1 流重建压缩镜像。</p>
+        </article>
+        <article class="feature-card">
+          <div class="feature-icon">[RGB]</div>
+          <h3 data-i18n="features.display">RGB565 显示与输入</h3>
+          <p data-i18n="features.displayDesc">图层合成、透明与平铺位图、画布旋转，以及按键与触控事件的确定性投送。</p>
+        </article>
+        <article class="feature-card">
+          <div class="feature-icon">[SAV]</div>
+          <h3 data-i18n="features.state">存档与确定性截图</h3>
+          <p data-i18n="features.stateDesc">内容绑定的校验和存档、客机文件持久化，以及无头逐帧运行与 PNG 捕获。</p>
+        </article>
+        <article class="feature-card">
+          <div class="feature-icon">[IO]</div>
+          <h3 data-i18n="features.frontend">三处共用同一核心</h3>
+          <p data-i18n="features.frontendDesc">桌面窗口、libretro 核心与 EmulatorJS 浏览器核心共享平台无关的模拟逻辑。</p>
+        </article>
+      </div>
+    </div>
+  </section>
+
+  <!-- ====== GALLERY ====== -->
+  <section id="gallery" class="section section-alt">
+    <div class="container">
+      <h2 class="section-title" data-i18n="gallery.title">游戏画廊</h2>
+      <p class="section-sub" data-i18n="gallery.sub">AXF 与 VXP 各一行 · 精选自逐包验证的兼容性截图</p>
+      <div id="gallery-grid" class="gallery-groups"></div>
+      <p class="gallery-more" data-i18n="gallery.more">完整列表与复现步骤见 Game Compatibility 文档 ↗</p>
+    </div>
+  </section>
+
+  <!-- ====== ARCHITECTURE ====== -->
+  <section id="architecture" class="section">
+    <div class="container">
+      <h2 class="section-title" data-i18n="arch.title">技术架构</h2>
+      <p class="section-sub" data-i18n="arch.sub">平台无关核心，前端只负责窗口、输入与交付</p>
+      <div class="arch-diagram">
+        <div class="arch-layer">
+          <div class="arch-label" data-i18n="arch.frontends">前端</div>
+          <div class="arch-boxes">
+            <div class="arch-box"><strong>vxpemu</strong><small data-i18n="arch.standalone">桌面窗口 · minifb</small></div>
+            <div class="arch-box"><strong>vxpemu-libretro</strong><small data-i18n="arch.libretro">RetroArch · cdylib</small></div>
+            <div class="arch-box"><strong>EmulatorJS</strong><small data-i18n="arch.browser">浏览器 · WASM</small></div>
+          </div>
+        </div>
+        <div class="arch-connector">▼</div>
+        <div class="arch-layer">
+          <div class="arch-label" data-i18n="arch.core">核心引擎</div>
+          <div class="arch-boxes">
+            <div class="arch-box core-box">
+              <strong>vxpemu-core</strong>
+              <div class="core-modules">
+                <span>ARM / Thumb</span><span>Package Loader</span><span>vm_ Bridge</span>
+                <span>Memory</span><span>RGB565 Display</span><span>Input Events</span>
+                <span>Virtual FS</span><span>Save State</span>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="arch-connector">▼</div>
+        <div class="arch-layer">
+          <div class="arch-label" data-i18n="arch.platforms">目标平台</div>
+          <div class="arch-boxes">
+            <div class="arch-box small">Windows</div>
+            <div class="arch-box small">macOS</div>
+            <div class="arch-box small">Linux</div>
+            <div class="arch-box small">Android / iOS</div>
+            <div class="arch-box small">Web</div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ====== QUICK START ====== -->
+  <section id="quickstart" class="section section-alt">
+    <div class="container">
+      <h2 class="section-title" data-i18n="qs.title">快速开始</h2>
+      <p class="section-sub" data-i18n="qs.sub">几行命令即可运行一个应用</p>
+      <div class="qs-grid">
+        <article class="qs-card">
+          <h3><span class="qs-index">01</span> <span data-i18n="qs.standalone">桌面运行</span></h3>
+          <ol>
+            <li data-i18n="qs.s1">从 Releases 下载对应平台二进制</li>
+            <li><code>vxpemu path/to/app.vxp</code></li>
+            <li data-i18n="qs.s3">方向键移动 · Enter 确认 · Z / X 软键 · 0–9 数字键</li>
+          </ol>
+        </article>
+        <article class="qs-card">
+          <h3><span class="qs-index">02</span> RetroArch</h3>
+          <ol>
+            <li data-i18n="qs.r1">下载 libretro 核心并放入 cores/</li>
+            <li><code>vxpemu_libretro.info</code> <span data-i18n="qs.r2Mid">放入 info/</span></li>
+            <li><code>Load Core → Load Content</code></li>
+          </ol>
+        </article>
+        <article class="qs-card">
+          <h3><span class="qs-index">03</span> <span data-i18n="qs.build">从源码编译</span></h3>
+          <ol>
+            <li><code>git clone https://github.com/AloysHF/VxpEmu.git</code></li>
+            <li><code>cargo build -p vxpemu --release</code></li>
+            <li><code>cargo build -p vxpemu-libretro --release</code></li>
+          </ol>
+        </article>
+      </div>
+    </div>
+  </section>
+
+  <!-- ====== FOOTER ====== -->
+  <footer id="footer">
+    <div class="container footer-grid">
+      <div class="footer-brand">
+        <img src="res/logo-banner.png" alt="VxpEmu" height="28">
+        <p data-i18n="footer.desc">用 Rust 编写的 VRE / MRE 功能机应用模拟器</p>
+      </div>
+      <div class="footer-col">
+        <h4 data-i18n="footer.project">项目</h4>
+        <a href="https://github.com/AloysHF/VxpEmu" target="_blank" rel="noopener">GitHub</a>
+        <a href="https://github.com/AloysHF/VxpEmu/releases" target="_blank" rel="noopener">Releases</a>
+        <a href="https://github.com/AloysHF/VxpEmu/blob/master/docs/CONTRIBUTING.md" target="_blank" rel="noopener" data-i18n="footer.contrib">贡献指南</a>
+      </div>
+      <div class="footer-col">
+        <h4 data-i18n="footer.community">社区</h4>
+        <a href="https://discord.gg/E4SQjXUkZy" target="_blank" rel="noopener">Discord</a>
+        <a href="https://qm.qq.com/q/LAO7DKAWUC" target="_blank" rel="noopener">QQ Group</a>
+      </div>
+      <div class="footer-col">
+        <h4 data-i18n="footer.docs">文档</h4>
+        <a href="https://github.com/AloysHF/VxpEmu/blob/master/docs/Standalone-Emulator.md" target="_blank" rel="noopener" data-i18n="footer.standalone">独立模拟器</a>
+        <a href="https://github.com/AloysHF/VxpEmu/blob/master/docs/RetroArch-Core.md" target="_blank" rel="noopener" data-i18n="footer.retro">RetroArch 核心</a>
+        <a href="https://github.com/AloysHF/VxpEmu/blob/master/docs/Game-Compatibility.md" target="_blank" rel="noopener" data-i18n="footer.gamelist">游戏兼容性</a>
+      </div>
+    </div>
+    <div class="container footer-bottom">
+      <p data-i18n="footer.copy">GPL-3.0-or-later © 2026 Aloys. Built with Rust.</p>
+    </div>
   </footer>
 
-  <script src="js/compat-data.js"></script>
-  <script>
-    (function () {
-      var root = document.getElementById("compat-list");
-      var data = window.VXP_COMPAT;
-      var siteRoot = new URL("./", document.baseURI);
-      var repoRoot = siteRoot.pathname.endsWith("/site/") ? new URL("../", siteRoot) : siteRoot;
-      var compatibility = new URL("docs/Game-Compatibility.md", repoRoot);
-      if (!root || !Array.isArray(data) || data.length === 0) {
-        if (root) root.innerHTML = "<p>No verified captures yet.</p>";
-        return;
-      }
-      root.innerHTML = "";
-      data.forEach(function (entry) {
-        var card = document.createElement("article");
-        var title = document.createElement("h3");
-        title.textContent = entry.title + " (" + entry.package + ")";
-        var meta = document.createElement("p");
-        meta.textContent = entry.status + " · " + entry.screen + " · " + entry.capture;
-        card.appendChild(title);
-        card.appendChild(meta);
-        if (entry.image) {
-          var img = document.createElement("img");
-          img.src = new URL(entry.image, compatibility).href;
-          img.alt = entry.title + " capture";
-          img.style.maxWidth = "100%";
-          card.appendChild(img);
-        }
-        root.appendChild(card);
-      });
-    })();
-  </script>
+  <script src="js/main.js"></script>
 </body>
 </html>

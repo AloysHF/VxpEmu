@@ -1,170 +1,280 @@
-<!doctype html>
-<html lang="en">
+<!DOCTYPE html>
+<html lang="zh-CN">
 <head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>VxpEmu — Play in browser</title>
-  <meta name="description" content="Run local .vxp/.axf applications in the browser with EmulatorJS + the VxpEmu WASM core. Files stay in your browser.">
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>在线试玩 VRE / MRE 应用 — VxpEmu</title>
+  <meta name="description" content="在浏览器中选择本机的 .vxp 或 .axf 文件，由 EmulatorJS 与 VxpEmu WebAssembly 核心直接运行，文件不会离开你的设备。">
+  <meta name="theme-color" content="#f5f2e9">
   <link rel="icon" type="image/png" href="res/logo.png">
   <link rel="stylesheet" href="css/style.css">
-  <style>
-    .play-page { max-width: 880px; margin: 0 auto; padding: 28px 22px 60px; }
-    .play-header { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; margin-bottom: 30px; }
-    .play-brand { display: inline-flex; align-items: center; gap: 10px; }
-    .play-logo { width: 34px; height: 34px; object-fit: contain; }
-    .back { color: var(--accent); text-decoration: none; border: 1px solid var(--border); border-radius: 0.4rem; padding: 7px 12px; }
-    .play-title { font-size: clamp(28px, 4vw, 42px); margin: 0 0 8px; }
-    .play-subtitle { color: var(--muted); margin: 0 0 24px; max-width: 640px; }
-    .play-stage {
-      position: relative;
-      width: 100%;
-      aspect-ratio: 3 / 4;
-      max-width: 480px;
-      margin: 0 auto;
-      background: #000;
-      border: 2px solid var(--accent);
-      border-radius: 6px;
-      overflow: hidden;
-    }
-    #game { position: absolute; inset: 0; }
-    .play-overlay {
-      position: absolute; inset: 0; z-index: 5;
-      display: grid; place-items: center; text-align: center;
-      padding: 30px; background: rgba(16, 19, 26, 0.95);
-    }
-    .play-overlay[hidden] { display: none; }
-    .play-overlay h2 { margin: 0 0 10px; font-size: 20px; }
-    .play-overlay p { color: var(--muted); font-size: 14px; max-width: 380px; margin: 8px auto; }
-    .play-overlay .pick {
-      display: inline-block; margin-top: 14px; padding: 10px 18px;
-      border: 2px solid var(--accent); color: var(--accent);
-      border-radius: 4px; cursor: pointer;
-    }
-    .play-overlay .pick:hover { background: var(--accent); color: var(--text); }
-    .play-overlay.is-drop { outline: 4px dashed var(--accent); outline-offset: -14px; }
-    .play-overlay a { color: var(--accent); text-decoration: underline; }
-    .play-status-dot { display: inline-block; width: 9px; height: 9px; background: var(--accent); margin-right: 8px; border-radius: 50%; animation: pulse 1.4s infinite; }
-    @keyframes pulse { 50% { opacity: 0.25; } }
-    .play-controls { margin: 26px auto 0; max-width: 620px; color: var(--muted); font-size: 13px; }
-    .play-controls h3 { color: var(--text); font-size: 15px; margin-bottom: 10px; }
-    .play-controls kbd { display: inline-block; padding: 2px 7px; margin: 2px; color: var(--accent); background: var(--panel); border: 1px solid var(--border); border-radius: 3px; }
-    .play-reset { display: block; margin: 20px auto 0; }
-    .play-note { color: var(--muted); font-size: 12px; text-align: center; margin-top: 22px; }
-    @media (max-width: 640px) {
-      .play-overlay { padding: 18px; }
-      .play-controls { font-size: 12px; }
-    }
-  </style>
 </head>
-<body>
-  <main class="play-page">
-    <div class="play-header">
-      <span class="play-brand">
-        <img class="play-logo" src="res/logo.png" alt="VxpEmu logo" width="34" height="34">
-        <a class="back" href="index.html">← Back home</a>
-      </span>
-      <a class="back" href="https://github.com/AloysHF/VxpEmu">GitHub</a>
-    </div>
+<body class="play-page">
 
-    <h1 class="play-title">Play in browser</h1>
-    <p class="play-subtitle">
-      Pick a local <code>.vxp</code> or <code>.axf</code> application and run it in
-      the browser. The core is experimental and not every title runs yet. The
-      file is loaded through a blob URL and is never uploaded.
+  <!-- ====== NAV ====== -->
+  <nav id="navbar">
+    <div class="nav-inner">
+      <a href="index.html" class="nav-brand">
+        <img src="res/logo-banner.png" alt="VxpEmu" height="28">
+      </a>
+      <div class="nav-links">
+        <a href="index.html#about" data-i18n="nav.about">平台简介</a>
+        <a href="index.html#features" data-i18n="nav.features">核心特性</a>
+        <a href="index.html#gallery" data-i18n="nav.gallery">游戏画廊</a>
+        <a href="index.html#architecture" data-i18n="nav.arch">技术架构</a>
+        <a href="index.html#quickstart" data-i18n="nav.quickstart">快速开始</a>
+        <a href="play.html" class="nav-play" data-i18n="nav.play">在线试玩</a>
+        <button id="lang-toggle" class="lang-toggle" aria-label="Switch language">EN</button>
+        <a class="nav-github" href="https://github.com/AloysHF/VxpEmu" target="_blank" rel="noopener">GitHub ↗</a>
+      </div>
+      <button class="nav-burger" aria-label="Toggle menu"><span></span><span></span><span></span></button>
+    </div>
+  </nav>
+
+  <main class="play-main">
+    <p class="play-eyebrow"><span class="play-pulse"></span> <span data-i18n="eyebrow">BROWSER PLAY · EMULATORJS</span></p>
+    <h1 class="play-title" data-i18n="title">在线试玩 <span>VRE / MRE</span> 应用</h1>
+    <p class="play-subtitle" data-i18n="subtitle">
+      选择本机上的 <code>.vxp</code> 或 <code>.axf</code> 文件，由 <strong>EmulatorJS</strong>
+      与 VxpEmu WebAssembly 核心在浏览器中直接运行，文件不会上传到服务器。
     </p>
 
     <div class="play-stage" id="stage">
       <div id="game"></div>
-      <div class="play-overlay" id="play-status"><p><span class="play-status-dot"></span>Loading core…</p></div>
-      <div class="play-overlay" id="play-picker" hidden>
-        <div>
-          <h2>Choose an application file</h2>
-          <p>Drop a <code>.vxp</code> or <code>.axf</code> file here, or use the button below. The file stays inside your browser.</p>
-          <label class="pick" for="game-file">Choose file</label>
-          <input id="game-file" type="file" accept=".vxp,.axf,application/octet-stream" hidden>
-          <p><a href="https://github.com/AloysHF/VxpEmu/blob/master/docs/Game-Compatibility.md">See tested titles</a></p>
-        </div>
+
+      <div class="play-overlay" id="play-status" hidden>
+        <h2 data-i18n="status-title">正在加载核心…</h2>
+        <p data-i18n="status-desc">首次启动需要下载 WebAssembly 核心，请稍候。</p>
       </div>
+
+      <div class="play-overlay" id="play-picker" hidden>
+        <h2 data-i18n="picker-title">选择应用文件</h2>
+        <p data-i18n="picker-desc">请选择自包含的 <code>.vxp</code> 或 <code>.axf</code> 文件。文件只在浏览器本地处理，不会被上传。</p>
+        <label class="play-pick" for="game-file">
+          <span data-i18n="pick-label">选择文件</span>
+          <input id="game-file" type="file" accept=".vxp,.axf,application/octet-stream" hidden>
+        </label>
+        <p id="play-picker-error" class="play-picker-error" hidden></p>
+        <p class="play-picker-hint" data-i18n="picker-hint">也可以把文件拖进窗口。可玩的应用见 <a href="https://github.com/AloysHF/VxpEmu/blob/master/docs/Game-Compatibility.md">兼容性列表</a>。</p>
+      </div>
+
       <div class="play-overlay" id="play-error" hidden>
-        <div>
-          <h2>Runtime unavailable</h2>
-          <p><code>data/loader.js</code> is missing. Deploy the site through the Pages workflow, which fetches the EmulatorJS runtime and the VxpEmu WASM core.</p>
-        </div>
+        <h2 data-i18n="error-title">无法启动在线模拟器</h2>
+        <p data-i18n="error-text">EmulatorJS 运行时未部署（缺少 <code>data/loader.js</code>）。请通过 Pages 工作流生成 <code>site/data</code>，或直接使用独立模拟器。</p>
       </div>
     </div>
-
-    <button class="back play-reset" id="play-reset" type="button" hidden>Choose another application</button>
 
     <div class="play-controls">
-      <h3>Controls</h3>
-      <p>Arrow keys / WASD move, Enter confirms, Z / X are the soft keys, and 0–9, * and # enter digits.</p>
-      <p><kbd>↑</kbd><kbd>↓</kbd><kbd>←</kbd><kbd>→</kbd><kbd>Enter</kbd><kbd>Z</kbd><kbd>X</kbd><kbd>0-9</kbd></p>
+      <span data-i18n="ctrl-move"><kbd>方向键</kbd> 移动</span>
+      <span data-i18n="ctrl-ok"><kbd>Enter</kbd> 确认</span>
+      <span data-i18n="ctrl-soft"><kbd>Z</kbd> / <kbd>X</kbd> 软键</span>
+      <span data-i18n="ctrl-digits"><kbd>0–9</kbd> 数字键</span>
+      <span data-i18n="ctrl-pointer">支持鼠标点击与触屏</span>
+      <button id="play-reset" class="play-reset" type="button" data-i18n="reset" hidden>换一个应用</button>
     </div>
-    <p class="play-note">The browser core comes from the nightly build; application data remains the property of its owners.</p>
+
+    <p class="play-note" data-i18n="note">
+      在线试玩使用 <a href="https://emulatorjs.org">EmulatorJS</a>，即时存档只保存在浏览器本地。应用数据不随本站分发，请使用自己合法持有的文件。想离线游玩？从 <a href="https://github.com/AloysHF/VxpEmu/releases">Releases</a> 下载独立模拟器或 RetroArch 核心。
+    </p>
   </main>
 
   <script>
-  (function () {
-    "use strict";
-    var stage = document.getElementById("stage");
-    var statusLayer = document.getElementById("play-status");
-    var pickerLayer = document.getElementById("play-picker");
-    var errorLayer = document.getElementById("play-error");
-    var resetButton = document.getElementById("play-reset");
-    var fileInput = document.getElementById("game-file");
-    var booted = false;
+    (function () {
+      "use strict";
 
-    function show(layer) {
-      [statusLayer, pickerLayer, errorLayer].forEach(function (node) { node.hidden = node !== layer; });
-    }
+      var translations = {
+        zh: {
+          "meta-title": "在线试玩 VRE / MRE 应用 — VxpEmu",
+          "meta-desc": "在浏览器中选择本机的 .vxp 或 .axf 文件，由 EmulatorJS 与 VxpEmu WebAssembly 核心直接运行，文件不会离开你的设备。",
+          "nav.about": "平台简介",
+          "nav.features": "核心特性",
+          "nav.gallery": "游戏画廊",
+          "nav.arch": "技术架构",
+          "nav.quickstart": "快速开始",
+          "nav.play": "在线试玩",
+          "eyebrow": "BROWSER PLAY · EMULATORJS",
+          "title": "在线试玩 <span>VRE / MRE</span> 应用",
+          "subtitle": "选择本机上的 <code>.vxp</code> 或 <code>.axf</code> 文件，由 <strong>EmulatorJS</strong> 与 VxpEmu WebAssembly 核心在浏览器中直接运行，文件不会上传到服务器。",
+          "status-title": "正在加载核心…",
+          "status-desc": "首次启动需要下载 WebAssembly 核心，请稍候。",
+          "picker-title": "选择应用文件",
+          "picker-desc": "请选择自包含的 <code>.vxp</code> 或 <code>.axf</code> 文件。文件只在浏览器本地处理，不会被上传。",
+          "pick-label": "选择文件",
+          "pick-invalid": "仅支持 .vxp 与 .axf 文件。",
+          "picker-hint": "也可以把文件拖进窗口。可玩的应用见 <a href=\"https://github.com/AloysHF/VxpEmu/blob/master/docs/Game-Compatibility.md\">兼容性列表</a>。",
+          "error-title": "无法启动在线模拟器",
+          "error-text": "EmulatorJS 运行时未部署（缺少 <code>data/loader.js</code>）。请通过 Pages 工作流生成 <code>site/data</code>，或直接使用独立模拟器。",
+          "ctrl-move": "<kbd>方向键</kbd> 移动",
+          "ctrl-ok": "<kbd>Enter</kbd> 确认",
+          "ctrl-soft": "<kbd>Z</kbd> / <kbd>X</kbd> 软键",
+          "ctrl-digits": "<kbd>0–9</kbd> 数字键",
+          "ctrl-pointer": "支持鼠标点击与触屏",
+          "reset": "换一个应用",
+          "note": "在线试玩使用 <a href=\"https://emulatorjs.org\">EmulatorJS</a>，即时存档只保存在浏览器本地。应用数据不随本站分发，请使用自己合法持有的文件。想离线游玩？从 <a href=\"https://github.com/AloysHF/VxpEmu/releases\">Releases</a> 下载独立模拟器或 RetroArch 核心。"
+        },
+        en: {
+          "meta-title": "Play VRE / MRE Apps Online — VxpEmu",
+          "meta-desc": "Pick a .vxp or .axf file from your device and run it in the browser with EmulatorJS and the VxpEmu WebAssembly core. Your file never leaves the browser.",
+          "nav.about": "About",
+          "nav.features": "Features",
+          "nav.gallery": "Gallery",
+          "nav.arch": "Architecture",
+          "nav.quickstart": "Quick Start",
+          "nav.play": "Play Online",
+          "eyebrow": "BROWSER PLAY · EMULATORJS",
+          "title": "Play <span>VRE / MRE</span> Apps Online",
+          "subtitle": "Pick a <code>.vxp</code> or <code>.axf</code> file from your device — <strong>EmulatorJS</strong> and the VxpEmu WebAssembly core run it right in the browser. Nothing is uploaded.",
+          "status-title": "Loading core…",
+          "status-desc": "The first launch downloads the WebAssembly core.",
+          "picker-title": "Choose an application file",
+          "picker-desc": "Pick a self-contained <code>.vxp</code> or <code>.axf</code> file. It is processed locally in your browser and never uploaded.",
+          "pick-label": "Choose File",
+          "pick-invalid": "Only .vxp and .axf files are supported.",
+          "picker-hint": "You can also drop a file onto the window. See the <a href=\"https://github.com/AloysHF/VxpEmu/blob/master/docs/Game-Compatibility.md\">compatibility list</a> for tested apps.",
+          "error-title": "Unable to start the online emulator",
+          "error-text": "The EmulatorJS runtime is not deployed (missing <code>data/loader.js</code>). Generate <code>site/data</code> through the Pages workflow, or use the standalone emulator.",
+          "ctrl-move": "<kbd>Arrows</kbd> Move",
+          "ctrl-ok": "<kbd>Enter</kbd> Confirm",
+          "ctrl-soft": "<kbd>Z</kbd> / <kbd>X</kbd> Soft keys",
+          "ctrl-digits": "<kbd>0–9</kbd> Digits",
+          "ctrl-pointer": "Mouse and touch supported",
+          "reset": "Play another app",
+          "note": "Online play uses <a href=\"https://emulatorjs.org\">EmulatorJS</a>; save states stay in your browser only. App data is not distributed with this site, so use files you legally own. Prefer playing offline? Download the standalone emulator or the RetroArch core from <a href=\"https://github.com/AloysHF/VxpEmu/releases\">Releases</a>."
+        }
+      };
 
-    function boot(file) {
-      if (!file || booted) return;
-      booted = true;
-      show(statusLayer);
-      window.EJS_player = "#game";
-      window.EJS_core = "vxpemu";
-      window.EJS_gameUrl = URL.createObjectURL(file);
-      window.EJS_gameName = file.name;
-      window.EJS_pathtodata = "data/";
-      window.EJS_startOnLoaded = false;
-      window.EJS_backgroundColor = "#10131a";
+      var languageKey = "vxpemu-site-lang";
+      var currentLang;
+      try {
+        currentLang = localStorage.getItem(languageKey) || (navigator.language.toLowerCase().indexOf("zh") === 0 ? "zh" : "en");
+      } catch (error) {
+        currentLang = "zh";
+      }
 
-      var loader = document.createElement("script");
-      loader.src = "data/loader.js";
-      loader.onload = function () { show(null); resetButton.hidden = false; };
-      loader.onerror = function () { booted = false; show(errorLayer); };
-      document.head.appendChild(loader);
-    }
+      var languageButton = document.getElementById("lang-toggle");
+      var description = document.querySelector('meta[name="description"]');
 
-    fileInput.addEventListener("change", function () { boot(fileInput.files[0]); });
-    resetButton.addEventListener("click", function () { window.location.reload(); });
+      function applyLang(lang) {
+        currentLang = lang;
+        var t = translations[lang];
+        document.documentElement.lang = lang === "zh" ? "zh-CN" : "en";
+        document.querySelectorAll("[data-i18n]").forEach(function (element) {
+          var key = element.getAttribute("data-i18n");
+          if (t[key] !== undefined) element.innerHTML = t[key];
+        });
+        document.title = t["meta-title"];
+        if (description) description.setAttribute("content", t["meta-desc"]);
+        languageButton.textContent = lang === "zh" ? "EN" : "中文";
+        languageButton.setAttribute("aria-label", lang === "zh" ? "Switch to English" : "切换到中文");
+        try {
+          localStorage.setItem(languageKey, lang);
+        } catch (error) {
+          // Language persistence is optional in restricted browsing contexts.
+        }
+      }
 
-    var dragDepth = 0;
-    stage.addEventListener("dragenter", function (event) {
-      event.preventDefault();
-      dragDepth++;
-      pickerLayer.classList.add("is-drop");
-    });
-    stage.addEventListener("dragover", function (event) { event.preventDefault(); });
-    stage.addEventListener("dragleave", function (event) {
-      event.preventDefault();
-      dragDepth--;
-      if (dragDepth <= 0) { dragDepth = 0; pickerLayer.classList.remove("is-drop"); }
-    });
-    stage.addEventListener("drop", function (event) {
-      event.preventDefault();
-      dragDepth = 0;
-      pickerLayer.classList.remove("is-drop");
-      var file = event.dataTransfer.files[0];
-      if (file && /\.(vxp|axf)$/i.test(file.name)) boot(file);
-    });
+      var RUNTIME_PATH = "data/";
+      var GAME_EXTENSIONS = /\.(vxp|axf)$/i;
+      var stage = document.getElementById("stage");
+      var status = document.getElementById("play-status");
+      var picker = document.getElementById("play-picker");
+      var pickerError = document.getElementById("play-picker-error");
+      var error = document.getElementById("play-error");
+      var fileInput = document.getElementById("game-file");
+      var resetButton = document.getElementById("play-reset");
+      var booted = false;
 
-    // Show the picker only when the Pages workflow has supplied the runtime.
-    fetch("data/loader.js", { method: "HEAD" })
-      .then(function (response) { show(response.ok ? pickerLayer : errorLayer); })
-      .catch(function () { show(errorLayer); });
-  })();
+      function show(element) { element.hidden = false; }
+      function hide(element) { element.hidden = true; }
+
+      function boot(file) {
+        if (booted) return;
+        booted = true;
+        hide(picker);
+        hide(error);
+        show(status);
+
+        window.EJS_player = "#game";
+        window.EJS_core = "vxpemu";
+        // A blob URL has no file name, so EJS_gameName must keep the extension:
+        // EmulatorJS writes the content under this name in the wasm filesystem
+        // and the core opens it by path (needs_fullpath).
+        window.EJS_gameUrl = URL.createObjectURL(file);
+        window.EJS_gameName = file.name;
+        window.EJS_pathtodata = RUNTIME_PATH;
+        window.EJS_startOnLoaded = false;
+        window.EJS_backgroundColor = "#111a20";
+        // Only zh-CN is deployed next to the runtime; other languages use the
+        // built-in English UI.
+        if (currentLang === "zh") window.EJS_language = "zh-CN";
+
+        var runtime = document.createElement("script");
+        runtime.src = RUNTIME_PATH + "loader.js";
+        runtime.onload = function () {
+          hide(status);
+          show(resetButton);
+        };
+        runtime.onerror = function () {
+          booted = false;
+          hide(status);
+          show(error);
+        };
+        document.body.appendChild(runtime);
+      }
+
+      function pick(file) {
+        if (!file) return;
+        if (!GAME_EXTENSIONS.test(file.name)) {
+          pickerError.textContent = translations[currentLang]["pick-invalid"];
+          show(pickerError);
+          return;
+        }
+        hide(pickerError);
+        boot(file);
+      }
+
+      fileInput.addEventListener("change", function () {
+        pick(fileInput.files && fileInput.files[0]);
+      });
+
+      var dragDepth = 0;
+      document.addEventListener("dragenter", function (event) {
+        event.preventDefault();
+        if (booted) return;
+        dragDepth += 1;
+        stage.classList.add("is-drop");
+      });
+      document.addEventListener("dragover", function (event) { event.preventDefault(); });
+      document.addEventListener("dragleave", function (event) {
+        event.preventDefault();
+        if (booted) return;
+        dragDepth = Math.max(0, dragDepth - 1);
+        if (dragDepth === 0) stage.classList.remove("is-drop");
+      });
+      document.addEventListener("drop", function (event) {
+        event.preventDefault();
+        dragDepth = 0;
+        stage.classList.remove("is-drop");
+        if (booted) return;
+        pick(event.dataTransfer && event.dataTransfer.files && event.dataTransfer.files[0]);
+      });
+
+      resetButton.addEventListener("click", function () { window.location.reload(); });
+      languageButton.addEventListener("click", function () {
+        applyLang(currentLang === "zh" ? "en" : "zh");
+      });
+
+      var navToggle = document.querySelector(".nav-burger");
+      var navLinks = document.querySelector(".nav-links");
+      navToggle.addEventListener("click", function () { navLinks.classList.toggle("open"); });
+
+      // Show the picker only when the Pages workflow has supplied the runtime.
+      fetch(RUNTIME_PATH + "loader.js", { method: "HEAD" })
+        .then(function (response) { show(response.ok ? picker : error); })
+        .catch(function () { show(error); });
+
+      applyLang(currentLang);
+    })();
   </script>
 </body>
 </html>
