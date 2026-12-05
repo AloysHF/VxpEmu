@@ -8,15 +8,9 @@ release build can reproduce the result. **Boots** indicates the title runs
 with limited graphics or interaction. **Fault** indicates a CPU, memory,
 or API halt.
 
-## Verified titles
+Browse the [AXF captures](#axf-captures) and [VXP captures](#vxp-captures).
 
-| # | Package | Screen | Capture | Status | Run notes | Notes |
-|---|---------|--------|---------|--------|-----------|-------|
-| 1 | 美少女炫彩方块 (`Blocks1231qv.axf`, VRE) | 240×320 | <img src="images/Blocks1231qv.png" width="120" alt="Blocks1231qv"> Frame 220 | Playable | Entered the board and moved the active piece left and right | Verified with desktop scripted input and libretro RetroPad |
-| 2 | 直升机 (`MTK直升机_176220.vxp`, MRE) | 240×320 | <img src="images/MTK%E7%9B%B4%E5%8D%87%E6%9C%BA_176220.png" width="120" alt="MTK直升机_176220"> Frame 241 | Playable | The course scrolls, the score advances, and the helicopter responds to the confirm key | The 176×220 play area is centered in the guest screen. Verified with desktop scripted input and libretro RetroPad |
-| 3 | 贪吃蛇 v1.0.5 (`贪吃蛇 v1.0.5.vxp`, MRE) | 240×320 | <img src="images/%E8%B4%AA%E5%90%83%E8%9B%87%20v1.0.5.png" width="120" alt="贪吃蛇 v1.0.5"> Frame 120 | Boots | Reaches the Chinese game menu | Gameplay remains unverified |
-
-### Reproducing the gameplay checks
+## Reproducing the gameplay checks
 
 Build with `cargo build --workspace --release`, then give the standalone
 binary your own copy of the indicated package.
@@ -35,18 +29,6 @@ right presses. For the helicopter control run, omit `--press`. Use
 status. In libretro, use A or B to send OK, Y for the left soft key, and
 the D-pad for the directions.
 
-## Reproduced game screens
-
-| Package | Frame | Input | Visible screen |
-|---|---:|---|---|
-| `扑鱼达人_240x320_SC.vxp` | 300 | Keys and taps | Underwater playfield with fish, cannon, and HUD |
-| `极品飞车 Need For Speed 240x320.vxp` | 200 | Keys and taps | Race in progress with course, car, and lap HUD |
-| `黄金矿工_240x320_CHEN.vxp` | 200 | Idle | Game title and main menu |
-| `愤怒的小鸟_240x320_SC.vxp` | 200 | Idle | Game title and start button |
-| `水果忍者_240x320_SC.vxp` | 200 | Keys and taps | Mode-selection screen |
-| `N.O.V.A.3 240x320.vxp` | 300 | Idle | Language-selection screen |
-| `iacNES_超级玛丽_1500k.vxp` | 200 | Idle | Touch controls and a partial game image |
-
 The fishing and racing recipes enter playfields while their idle runs
 show title screens. Run the following to reproduce the fishing capture.
 
@@ -55,31 +37,6 @@ vxpemu "扑鱼达人_240x320_SC.vxp" --screenshot fishing.png --screenshot-frame
   --press 30:lsk,60:lsk,90:ok,120:ok,150:lsk,180:ok \
   --tap 40:120:160,75:24:304,110:228:304,145:120:160,175:120:160
 ```
-
-### Screens recovered from black output
-
-| Package | Frame | Input | Visible screen |
-|---|---:|---|---|
-| `life1022qv【环岛浮生记】.axf` | 200 | Idle | Illustrated title and menu |
-| `Russian.axf` | 200 | Idle | Title and menu |
-| `劲舞坛之五月天.vxp` | 200 | Six keys | Dancer and directional prompts |
-| `拳皇2010.vxp` | 200 | Six keys | Arena, status bars, and on-screen controls |
-| `三国关羽传_v1.01.vxp` | 200 | Six keys | Illustrated title and start prompt |
-| `贪吃蛇.vxp` | 400 | Six keys | Game-over screen with the game HUD |
-| `QCS反恐特警_v100.vxp` | 200 | Six keys | Mission information panel |
-| `pgy_240X320.vxp` | 200 | Idle | Sky, grass, and lock control |
-| `三国争霸_v106.vxp` | 600 | Extended keys and taps | In-game movement tutorial with both fighters and the HUD |
-| `超人 Superman 240x320.vxp` | 600 | Extended keys and taps | Superman and the scrolling scene |
-| `复仇者 Avengers 240x320.vxp` | 400 | Six keys | Illustrated game logo |
-| `泡泡疯狂街机 Bubble Frenzy Arcrade Nokia 220 225 215 222.vxp` | 200 | Keys and taps | Illustrated loading screen |
-| `神奇蜘蛛侠(1) The Amazing Spider-Man (1).vxp` | 900 | Title recipe | Demo character and street scene with background tile artifacts |
-| `小大城市移动免费增值 Little Big City Mobile Freemium.vxp` | 600 | Extended keys and taps | In-game map with a building and the HUD |
-| `真实足球 Real Football 2012 240x320.vxp` | 200 | Idle | Language-selection screen |
-| `Gameloft商店直播 Gameloft store live (works in nokia 220,225,222).vxp` | 200 | Idle | Startup dialog reporting that the SIM card is missing |
-| `NesGo_1MB_21.5.2508.vxp` and `NesGo_2MB_21.5.2508.vxp` | 200 | Idle | File picker awaiting an external NES ROM |
-| `复仇者 TheAvengers 320x480.vxp` | 4500 | Idle | Connection timeout dialog |
-| `脑力挑战 Brain Challenge 3 320x480.vxp` | 1560 | Title recipe | First Daily Test challenge with the number-order controls |
-| `武林OL2.0.vxp` | 200 | Idle | Illustrated title screen |
 
 Both NesGo builds opened a local test cartridge after an OK press in the
 file picker. Changing its palette changed the displayed cartridge pixels.
@@ -119,12 +76,12 @@ extended pass uses the following schedule.
   -Tap 210:120:160,300:120:208,380:120:160,460:22:301,560:120:160
 ```
 
-Each row shows one capture. The recovery examples use the inputs listed
-above. For other rows, selection favors multicolor frames, then
-runs without a guest halt, then more colors and more nonzero pixels.
-Idle wins an exact tie. Multicolor frames include splash screens, menus,
-and diagnostics. The gameplay and screen checks above describe visually
-verified results.
+Each row shows one capture and the inputs used to reproduce it. The
+default selection favors multicolor frames, then runs without a guest
+halt, then more colors and more nonzero pixels. Idle wins an exact tie.
+Multicolor frames include splash screens, menus, and diagnostics. The
+Details column includes descriptions of visually checked scenes.
+**Recovered** marks a package whose earlier capture was black.
 
 | Format | Files | PNGs | Multicolor | Uniform | Guest halts | No PNG |
 |---|---:|---:|---:|---:|---:|---:|
@@ -146,7 +103,7 @@ rendering check.
 | 1 | <code>aike826qv【百科搜索】.axf</code> | <img src="images/aike826qv%E3%80%90%E7%99%BE%E7%A7%91%E6%90%9C%E7%B4%A2%E3%80%91.png" width="120" alt="aike826qv【百科搜索】"> | Captured | 200 frames, idle | 240×320, 169 colors, 59296 nonzero pixels |
 | 2 | <code>aqgs-qvga1【爱情故事1】.axf</code> | <img src="images/aqgs-qvga1%E3%80%90%E7%88%B1%E6%83%85%E6%95%85%E4%BA%8B1%E3%80%91.png" width="120" alt="aqgs-qvga1【爱情故事1】"> | Captured | 200 frames, keys and taps | 240×320, 52 colors, 12512 nonzero pixels |
 | 3 | <code>aqgs-qvga2【爱情故事2】.axf</code> | <img src="images/aqgs-qvga2%E3%80%90%E7%88%B1%E6%83%85%E6%95%85%E4%BA%8B2%E3%80%91.png" width="120" alt="aqgs-qvga2【爱情故事2】"> | Captured | 200 frames, keys and taps | 240×320, 52 colors, 12329 nonzero pixels |
-| 4 | <code>Blocks1231qv.axf</code> | <img src="images/Blocks1231qv.png" width="120" alt="Blocks1231qv"> | Captured | 220 frames, title recipe | 240×320, 83 colors, 74452 nonzero pixels |
+| 4 | 美少女炫彩方块 (<code>Blocks1231qv.axf</code>, VRE) | <img src="images/Blocks1231qv.png" width="120" alt="Blocks1231qv"> | Playable | 220 frames, title recipe | Entered the board and moved the active piece left and right<br>Verified with desktop scripted input and libretro RetroPad<br>240×320, 83 colors, 74452 nonzero pixels |
 | 5 | <code>ddz0905qv24【美女斗地主】.axf</code> | <img src="images/ddz0905qv24%E3%80%90%E7%BE%8E%E5%A5%B3%E6%96%97%E5%9C%B0%E4%B8%BB%E3%80%91.png" width="120" alt="ddz0905qv24【美女斗地主】"> | Captured | 200 frames, idle | 240×320, 89 colors, 72667 nonzero pixels |
 | 6 | <code>differ0116qv.axf</code> | <img src="images/differ0116qv.png" width="120" alt="differ0116qv"> | Captured | 200 frames, idle | 240×320, 124 colors, 76800 nonzero pixels |
 | 7 | <code>ebook1217qv【精品小说】.axf</code> | <img src="images/ebook1217qv%E3%80%90%E7%B2%BE%E5%93%81%E5%B0%8F%E8%AF%B4%E3%80%91.png" width="120" alt="ebook1217qv【精品小说】"> | Captured | 200 frames, idle | 240×320, 89 colors, 76800 nonzero pixels |
@@ -157,12 +114,12 @@ rendering check.
 | 12 | <code>fksf3【疯狂少妇3】.axf</code> | <img src="images/fksf3%E3%80%90%E7%96%AF%E7%8B%82%E5%B0%91%E5%A6%873%E3%80%91.png" width="120" alt="fksf3【疯狂少妇3】"> | Captured | 200 frames, keys and taps | 240×320, 52 colors, 12743 nonzero pixels |
 | 13 | <code>fksf4【疯狂少妇4】.axf</code> | <img src="images/fksf4%E3%80%90%E7%96%AF%E7%8B%82%E5%B0%91%E5%A6%874%E3%80%91.png" width="120" alt="fksf4【疯狂少妇4】"> | Captured | 200 frames, keys and taps | 240×320, 52 colors, 14155 nonzero pixels |
 | 14 | <code>joke081120qv【快乐驿站】.axf</code> | <img src="images/joke081120qv%E3%80%90%E5%BF%AB%E4%B9%90%E9%A9%BF%E7%AB%99%E3%80%91.png" width="120" alt="joke081120qv【快乐驿站】"> | Captured | 200 frames, idle | 240×320, 157 colors, 76800 nonzero pixels |
-| 15 | <code>life1022qv【环岛浮生记】.axf</code> | <img src="images/life1022qv%E3%80%90%E7%8E%AF%E5%B2%9B%E6%B5%AE%E7%94%9F%E8%AE%B0%E3%80%91.png" width="120" alt="life1022qv【环岛浮生记】"> | Captured | 200 frames, idle | 240×320, 68 colors, 76800 nonzero pixels |
+| 15 | <code>life1022qv【环岛浮生记】.axf</code> | <img src="images/life1022qv%E3%80%90%E7%8E%AF%E5%B2%9B%E6%B5%AE%E7%94%9F%E8%AE%B0%E3%80%91.png" width="120" alt="life1022qv【环岛浮生记】"> | Captured | 200 frames, idle | **Recovered.** Illustrated title and menu. 240×320, 68 colors, 76800 nonzero pixels |
 | 16 | <code>mhbsV15qv-d.axf</code> | <img src="images/mhbsV15qv-d.png" width="120" alt="mhbsV15qv-d"> | Captured | 200 frames, idle | 240×320, 281 colors, 76800 nonzero pixels |
 | 17 | <code>pushBox0819【推箱子】.axf</code> | <img src="images/pushBox0819%E3%80%90%E6%8E%A8%E7%AE%B1%E5%AD%90%E3%80%91.png" width="120" alt="pushBox0819【推箱子】"> | Captured | 200 frames, idle | 240×320, 258 colors, 75167 nonzero pixels |
 | 18 | <code>qqball0910qv【变色QQ球】.axf</code> | <img src="images/qqball0910qv%E3%80%90%E5%8F%98%E8%89%B2QQ%E7%90%83%E3%80%91.png" width="120" alt="qqball0910qv【变色QQ球】"> | Captured | 200 frames, idle | 240×320, 135 colors, 76800 nonzero pixels |
 | 19 | <code>qzgz1219qv【墙中公主】.axf</code> | <img src="images/qzgz1219qv%E3%80%90%E5%A2%99%E4%B8%AD%E5%85%AC%E4%B8%BB%E3%80%91.png" width="120" alt="qzgz1219qv【墙中公主】"> | Captured | 200 frames, six keys | 240×320, 351 colors, 75969 nonzero pixels |
-| 20 | <code>Russian.axf</code> | <img src="images/Russian.png" width="120" alt="Russian"> | Captured | 200 frames, idle | 240×320, 257 colors, 76800 nonzero pixels |
+| 20 | <code>Russian.axf</code> | <img src="images/Russian.png" width="120" alt="Russian"> | Captured | 200 frames, idle | **Recovered.** Title and menu. 240×320, 257 colors, 76800 nonzero pixels |
 | 21 | <code>stock1_8【天赐股通】.axf</code> | <img src="images/stock1_8%E3%80%90%E5%A4%A9%E8%B5%90%E8%82%A1%E9%80%9A%E3%80%91.png" width="120" alt="stock1_8【天赐股通】"> | Captured | 200 frames, six keys | 240×320, 19 colors, 30179 nonzero pixels |
 | 22 | <code>sudu0801qv【开心数独】.axf</code> | <img src="images/sudu0801qv%E3%80%90%E5%BC%80%E5%BF%83%E6%95%B0%E7%8B%AC%E3%80%91.png" width="120" alt="sudu0801qv【开心数独】"> | Captured | 200 frames, six keys | 240×320, 130 colors, 73461 nonzero pixels |
 | 23 | <code>supermary-qv.axf</code> | <img src="images/supermary-qv.png" width="120" alt="supermary-qv"> | Captured | 200 frames, idle | 240×320, 191 colors, 76800 nonzero pixels |
@@ -177,12 +134,12 @@ rendering check.
 
 | # | Package | Screenshot | Result | Capture | Details |
 |---:|---|---|---|---|---|
-| 30 | <code>贪吃蛇 v1.0.5.vxp</code> | <img src="images/%E8%B4%AA%E5%90%83%E8%9B%87%20v1.0.5.png" width="120" alt="贪吃蛇 v1.0.5"> | Captured | 120 frames, idle | 240×320, 3 colors, 67868 nonzero pixels |
+| 30 | 贪吃蛇 v1.0.5 (<code>贪吃蛇 v1.0.5.vxp</code>, MRE) | <img src="images/%E8%B4%AA%E5%90%83%E8%9B%87%20v1.0.5.png" width="120" alt="贪吃蛇 v1.0.5"> | Boots | 120 frames, idle | Reaches the Chinese game menu<br>Gameplay remains unverified<br>240×320, 3 colors, 67868 nonzero pixels |
 | 31 | <code>iacNES_1944_1280k.vxp</code> | <img src="images/iacNES_1944_1280k.png" width="120" alt="iacNES_1944_1280k"> | Partial game image | 200 frames, idle | 240×320, 8 colors, 61769 nonzero pixels |
 | 32 | <code>iacNES_炸弹人2(无敌版)_1280k.vxp</code> | <img src="images/iacNES_%E7%82%B8%E5%BC%B9%E4%BA%BA2%28%E6%97%A0%E6%95%8C%E7%89%88%29_1280k.png" width="120" alt="iacNES_炸弹人2(无敌版)_1280k"> | Partial game image | 200 frames, idle | 240×320, 10 colors, 67580 nonzero pixels |
 | 33 | <code>iacNES_1944_2048k.vxp</code> | <img src="images/iacNES_1944_2048k.png" width="120" alt="iacNES_1944_2048k"> | Partial game image | 200 frames, idle | 240×320, 8 colors, 61769 nonzero pixels |
 | 34 | <code>iacNES_超级马里奥兄弟3_2800k.vxp</code> | <img src="images/iacNES_%E8%B6%85%E7%BA%A7%E9%A9%AC%E9%87%8C%E5%A5%A5%E5%85%84%E5%BC%9F3_2800k.png" width="120" alt="iacNES_超级马里奥兄弟3_2800k"> | Partial game image | 200 frames, idle | 240×320, 5 colors, 61419 nonzero pixels |
-| 35 | <code>iacNES_超级玛丽_1500k.vxp</code> | <img src="images/iacNES_%E8%B6%85%E7%BA%A7%E7%8E%9B%E4%B8%BD_1500k.png" width="120" alt="iacNES_超级玛丽_1500k"> | Partial game image | 200 frames, idle | 240×320, 9 colors, 67662 nonzero pixels |
+| 35 | <code>iacNES_超级玛丽_1500k.vxp</code> | <img src="images/iacNES_%E8%B6%85%E7%BA%A7%E7%8E%9B%E4%B8%BD_1500k.png" width="120" alt="iacNES_超级玛丽_1500k"> | Partial game image | 200 frames, idle | Touch controls and a partial game image. 240×320, 9 colors, 67662 nonzero pixels |
 | 36 | <code>iacNES_弹射球_1500k.vxp</code> | <img src="images/iacNES_%E5%BC%B9%E5%B0%84%E7%90%83_1500k.png" width="120" alt="iacNES_弹射球_1500k"> | Partial game image | 200 frames, idle | 240×320, 6 colors, 61503 nonzero pixels |
 | 37 | <code>iacNES_俄罗斯方块_1500k.vxp</code> | <img src="images/iacNES_%E4%BF%84%E7%BD%97%E6%96%AF%E6%96%B9%E5%9D%97_1500k.png" width="120" alt="iacNES_俄罗斯方块_1500k"> | Partial game image | 200 frames, idle | 240×320, 15 colors, 64391 nonzero pixels |
 | 38 | <code>iacNES_古墓丽影_2800k.vxp</code> | <img src="images/iacNES_%E5%8F%A4%E5%A2%93%E4%B8%BD%E5%BD%B1_2800k.png" width="120" alt="iacNES_古墓丽影_2800k"> | Partial game image | 200 frames, idle | 240×320, 10 colors, 62979 nonzero pixels |
@@ -202,7 +159,7 @@ rendering check.
 | 52 | <code>iacNES_智慧方块_1500k.vxp</code> | <img src="images/iacNES_%E6%99%BA%E6%85%A7%E6%96%B9%E5%9D%97_1500k.png" width="120" alt="iacNES_智慧方块_1500k"> | Partial game image | 200 frames, idle | 240×320, 9 colors, 64375 nonzero pixels |
 | 53 | <code>iacNES_中国象棋_1500k.vxp</code> | <img src="images/iacNES_%E4%B8%AD%E5%9B%BD%E8%B1%A1%E6%A3%8B_1500k.png" width="120" alt="iacNES_中国象棋_1500k"> | Partial game image | 200 frames, idle | 240×320, 9 colors, 67709 nonzero pixels |
 | 54 | <code>iacNES_最终幻想3_3584k.vxp</code> | <img src="images/iacNES_%E6%9C%80%E7%BB%88%E5%B9%BB%E6%83%B33_3584k.png" width="120" alt="iacNES_最终幻想3_3584k"> | Partial game image | 200 frames, idle | 240×320, 6 colors, 64989 nonzero pixels |
-| 55 | <code>MTK直升机_176220.vxp</code> | <img src="images/MTK%E7%9B%B4%E5%8D%87%E6%9C%BA_176220.png" width="120" alt="MTK直升机_176220"> | Captured | 241 frames, title recipe | 240×320, 201 colors, 32561 nonzero pixels |
+| 55 | 直升机 (<code>MTK直升机_176220.vxp</code>, MRE) | <img src="images/MTK%E7%9B%B4%E5%8D%87%E6%9C%BA_176220.png" width="120" alt="MTK直升机_176220"> | Playable | 241 frames, title recipe | The course scrolls, the score advances, and the helicopter responds to the confirm key<br>The 176×220 play area is centered in the guest screen. Verified with desktop scripted input and libretro RetroPad<br>240×320, 201 colors, 32561 nonzero pixels |
 | 56 | <code>MTK直升机_176220(后台退出版).vxp</code> | <img src="images/MTK%E7%9B%B4%E5%8D%87%E6%9C%BA_176220%28%E5%90%8E%E5%8F%B0%E9%80%80%E5%87%BA%E7%89%88%29.png" width="120" alt="MTK直升机_176220(后台退出版)"> | Captured | 200 frames, idle | 240×320, 232 colors, 76667 nonzero pixels |
 | 57 | <code>MTK智能拼图_128x128.vxp</code> | <img src="images/MTK%E6%99%BA%E8%83%BD%E6%8B%BC%E5%9B%BE_128x128.png" width="120" alt="MTK智能拼图_128x128"> | Captured | 200 frames, idle | 128×128, 2 colors, 16384 nonzero pixels |
 | 58 | <code>MTK智能拼图_128x160.vxp</code> | <img src="images/MTK%E6%99%BA%E8%83%BD%E6%8B%BC%E5%9B%BE_128x160.png" width="120" alt="MTK智能拼图_128x160"> | Captured | 200 frames, idle | 128×160, 4 colors, 20480 nonzero pixels |
@@ -219,8 +176,8 @@ rendering check.
 | 69 | <code>MTK魔法ikun_240320.vxp</code> | <img src="images/MTK%E9%AD%94%E6%B3%95ikun_240320.png" width="120" alt="MTK魔法ikun_240320"> | Memory fault | 200 frames, idle | 0x40000000. 240×320, 2 colors, 537 nonzero pixels |
 | 70 | <code>MTK熊猫.vxp</code> | <img src="images/MTK%E7%86%8A%E7%8C%AB.png" width="120" alt="MTK熊猫"> | Captured | 200 frames, idle | 240×320, 224 colors, 38720 nonzero pixels |
 | 71 | <code>MTK幽浮入侵.vxp</code> | <img src="images/MTK%E5%B9%BD%E6%B5%AE%E5%85%A5%E4%BE%B5.png" width="120" alt="MTK幽浮入侵"> | Captured | 200 frames, idle | 240×320, 22 colors, 36432 nonzero pixels |
-| 72 | <code>NesGo_1MB_21.5.2508.vxp</code> | <img src="images/NesGo_1MB_21.5.2508.png" width="120" alt="NesGo_1MB_21.5.2508"> | File picker | 200 frames, idle | Select an external NES ROM from guest storage. Cartridge output was verified separately at 320×240 with a test ROM. 240×320, 2 colors, 76800 nonzero pixels |
-| 73 | <code>NesGo_2MB_21.5.2508.vxp</code> | <img src="images/NesGo_2MB_21.5.2508.png" width="120" alt="NesGo_2MB_21.5.2508"> | File picker | 200 frames, idle | Select an external NES ROM from guest storage. Cartridge output was verified separately at 320×240 with a test ROM. 240×320, 2 colors, 76800 nonzero pixels |
+| 72 | <code>NesGo_1MB_21.5.2508.vxp</code> | <img src="images/NesGo_1MB_21.5.2508.png" width="120" alt="NesGo_1MB_21.5.2508"> | File picker | 200 frames, idle | **Recovered.** File picker awaiting an external NES ROM. Cartridge output was verified separately at 320×240 with a test ROM. 240×320, 2 colors, 76800 nonzero pixels |
+| 73 | <code>NesGo_2MB_21.5.2508.vxp</code> | <img src="images/NesGo_2MB_21.5.2508.png" width="120" alt="NesGo_2MB_21.5.2508"> | File picker | 200 frames, idle | **Recovered.** File picker awaiting an external NES ROM. Cartridge output was verified separately at 320×240 with a test ROM. 240×320, 2 colors, 76800 nonzero pixels |
 | 74 | <code>幸福滚蛋_128x160_CHEN.vxp</code> | <img src="images/%E5%B9%B8%E7%A6%8F%E6%BB%9A%E8%9B%8B_128x160_CHEN.png" width="120" alt="幸福滚蛋_128x160_CHEN"> | Captured | 200 frames, idle | 128×160, 255 colors, 20480 nonzero pixels |
 | 75 | <code>埃及密码_176X220_CHEN.vxp</code> | <img src="images/%E5%9F%83%E5%8F%8A%E5%AF%86%E7%A0%81_176X220_CHEN.png" width="120" alt="埃及密码_176X220_CHEN"> | Captured | 200 frames, six keys | 176×220, 180 colors, 38695 nonzero pixels |
 | 76 | <code>皇牌实战_176X220_CHEN.vxp</code> | <img src="images/%E7%9A%87%E7%89%8C%E5%AE%9E%E6%88%98_176X220_CHEN.png" width="120" alt="皇牌实战_176X220_CHEN"> | Captured | 200 frames, idle | 176×220, 261 colors, 38720 nonzero pixels |
@@ -231,7 +188,7 @@ rendering check.
 | 81 | <code>保龄球_240X320_SC.vxp</code> | <img src="images/%E4%BF%9D%E9%BE%84%E7%90%83_240X320_SC.png" width="120" alt="保龄球_240X320_SC"> | Captured | 200 frames, six keys | 240×320, 493 colors, 74571 nonzero pixels |
 | 82 | <code>暴力摩托_240X320_SC.vxp</code> | <img src="images/%E6%9A%B4%E5%8A%9B%E6%91%A9%E6%89%98_240X320_SC.png" width="120" alt="暴力摩托_240X320_SC"> | Captured | 200 frames, six keys | 240×320, 70 colors, 24562 nonzero pixels |
 | 83 | <code>平衡滚球_240X320_SC.vxp</code> | <img src="images/%E5%B9%B3%E8%A1%A1%E6%BB%9A%E7%90%83_240X320_SC.png" width="120" alt="平衡滚球_240X320_SC"> | Captured | 200 frames, six keys | 240×320, 290 colors, 76700 nonzero pixels |
-| 84 | <code>pgy_240X320.vxp</code> | <img src="images/pgy_240X320.png" width="120" alt="pgy_240X320"> | Captured | 200 frames, idle | 240×320, 730 colors, 76120 nonzero pixels |
+| 84 | <code>pgy_240X320.vxp</code> | <img src="images/pgy_240X320.png" width="120" alt="pgy_240X320"> | Captured | 200 frames, idle | **Recovered.** Sky, grass, and lock control. 240×320, 730 colors, 76120 nonzero pixels |
 | 85 | <code>版幻剑书吧.vxp</code> | <img src="images/%E7%89%88%E5%B9%BB%E5%89%91%E4%B9%A6%E5%90%A7.png" width="120" alt="版幻剑书吧"> | Captured | 200 frames, six keys | 240×320, 84 colors, 76800 nonzero pixels |
 | 86 | <code>变形金刚.vxp</code> | <img src="images/%E5%8F%98%E5%BD%A2%E9%87%91%E5%88%9A.png" width="120" alt="变形金刚"> | Captured | 200 frames, six keys | 240×320, 115 colors, 32540 nonzero pixels |
 | 87 | <code>缤纷乐园.vxp</code> | <img src="images/%E7%BC%A4%E7%BA%B7%E4%B9%90%E5%9B%AD.png" width="120" alt="缤纷乐园"> | Captured | 200 frames, six keys | 240×320, 258 colors, 76721 nonzero pixels |
@@ -252,7 +209,7 @@ rendering check.
 | 102 | <code>广东麻将.vxp</code> | <img src="images/%E5%B9%BF%E4%B8%9C%E9%BA%BB%E5%B0%86.png" width="120" alt="广东麻将"> | Captured | 200 frames, idle | 240×320, 261 colors, 76593 nonzero pixels |
 | 103 | <code>机甲风暴.vxp</code> | <img src="images/%E6%9C%BA%E7%94%B2%E9%A3%8E%E6%9A%B4.png" width="120" alt="机甲风暴"> | Captured | 200 frames, idle | 240×320, 5 colors, 1997 nonzero pixels |
 | 104 | <code>劲舞坛之梁静茹.vxp</code> | <img src="images/%E5%8A%B2%E8%88%9E%E5%9D%9B%E4%B9%8B%E6%A2%81%E9%9D%99%E8%8C%B9.png" width="120" alt="劲舞坛之梁静茹"> | Captured | 400 frames, six keys | 240×320, 135 colors, 76593 nonzero pixels |
-| 105 | <code>劲舞坛之五月天.vxp</code> | <img src="images/%E5%8A%B2%E8%88%9E%E5%9D%9B%E4%B9%8B%E4%BA%94%E6%9C%88%E5%A4%A9.png" width="120" alt="劲舞坛之五月天"> | Captured | 200 frames, six keys | 240×320, 146 colors, 37809 nonzero pixels |
+| 105 | <code>劲舞坛之五月天.vxp</code> | <img src="images/%E5%8A%B2%E8%88%9E%E5%9D%9B%E4%B9%8B%E4%BA%94%E6%9C%88%E5%A4%A9.png" width="120" alt="劲舞坛之五月天"> | Captured | 200 frames, six keys | **Recovered.** Dancer and directional prompts. 240×320, 146 colors, 37809 nonzero pixels |
 | 106 | <code>绝密飞行.vxp</code> | <img src="images/%E7%BB%9D%E5%AF%86%E9%A3%9E%E8%A1%8C.png" width="120" alt="绝密飞行"> | Captured | 200 frames, six keys | 240×320, 88 colors, 44226 nonzero pixels |
 | 107 | <code>绝色宝贝.vxp</code> | <img src="images/%E7%BB%9D%E8%89%B2%E5%AE%9D%E8%B4%9D.png" width="120" alt="绝色宝贝"> | Captured | 200 frames, keys and taps | 240×320, 2849 colors, 70630 nonzero pixels |
 | 108 | <code>抗日集结号.vxp</code> | <img src="images/%E6%8A%97%E6%97%A5%E9%9B%86%E7%BB%93%E5%8F%B7.png" width="120" alt="抗日集结号"> | Captured | 200 frames, six keys | 240×320, 27 colors, 30000 nonzero pixels |
@@ -271,32 +228,32 @@ rendering check.
 | 121 | <code>泡妞魔术.vxp</code> | <img src="images/%E6%B3%A1%E5%A6%9E%E9%AD%94%E6%9C%AF.png" width="120" alt="泡妞魔术"> | Captured | 200 frames, idle | 240×320, 391 colors, 72438 nonzero pixels |
 | 122 | <code>企鹅也发烧.vxp</code> | <img src="images/%E4%BC%81%E9%B9%85%E4%B9%9F%E5%8F%91%E7%83%A7.png" width="120" alt="企鹅也发烧"> | Captured | 200 frames, idle | 240×320, 72 colors, 76800 nonzero pixels |
 | 123 | <code>气泡历险记.vxp</code> | <img src="images/%E6%B0%94%E6%B3%A1%E5%8E%86%E9%99%A9%E8%AE%B0.png" width="120" alt="气泡历险记"> | Captured | 200 frames, idle | 240×320, 224 colors, 76800 nonzero pixels |
-| 124 | <code>拳皇2010.vxp</code> | <img src="images/%E6%8B%B3%E7%9A%872010.png" width="120" alt="拳皇2010"> | Captured | 200 frames, six keys | 240×320, 49 colors, 37757 nonzero pixels |
+| 124 | <code>拳皇2010.vxp</code> | <img src="images/%E6%8B%B3%E7%9A%872010.png" width="120" alt="拳皇2010"> | Captured | 200 frames, six keys | **Recovered.** Arena, status bars, and on-screen controls. 240×320, 49 colors, 37757 nonzero pixels |
 | 125 | <code>热血江湖天玄录.vxp</code> | <img src="images/%E7%83%AD%E8%A1%80%E6%B1%9F%E6%B9%96%E5%A4%A9%E7%8E%84%E5%BD%95.png" width="120" alt="热血江湖天玄录"> | Captured | 200 frames, keys and taps | 240×320, 190 colors, 75199 nonzero pixels |
 | 126 | <code>瑞昌星月暗黑魔兽-V006.vxp</code> | <img src="images/%E7%91%9E%E6%98%8C%E6%98%9F%E6%9C%88%E6%9A%97%E9%BB%91%E9%AD%94%E5%85%BD-V006.png" width="120" alt="瑞昌星月暗黑魔兽-V006"> | Startup prompt | 200 frames, idle | Low-contrast sound prompt. 240×320, 2 colors, 389 nonzero pixels |
-| 127 | <code>三国关羽传_v1.01.vxp</code> | <img src="images/%E4%B8%89%E5%9B%BD%E5%85%B3%E7%BE%BD%E4%BC%A0_v1.01.png" width="120" alt="三国关羽传_v1.01"> | Captured | 200 frames, six keys | 240×320, 10 colors, 74864 nonzero pixels |
+| 127 | <code>三国关羽传_v1.01.vxp</code> | <img src="images/%E4%B8%89%E5%9B%BD%E5%85%B3%E7%BE%BD%E4%BC%A0_v1.01.png" width="120" alt="三国关羽传_v1.01"> | Captured | 200 frames, six keys | **Recovered.** Illustrated title and start prompt. 240×320, 10 colors, 74864 nonzero pixels |
 | 128 | <code>三国美女斗地主-240320-V007.vxp</code> | <img src="images/%E4%B8%89%E5%9B%BD%E7%BE%8E%E5%A5%B3%E6%96%97%E5%9C%B0%E4%B8%BB-240320-V007.png" width="120" alt="三国美女斗地主-240320-V007"> | Captured | 200 frames, idle | 240×320, 2 colors, 503 nonzero pixels |
 | 129 | <code>三国美女斗地主-240400-V003.vxp</code> | <img src="images/%E4%B8%89%E5%9B%BD%E7%BE%8E%E5%A5%B3%E6%96%97%E5%9C%B0%E4%B8%BB-240400-V003.png" width="120" alt="三国美女斗地主-240400-V003"> | Captured | 200 frames, six keys | 240×320, 61 colors, 67510 nonzero pixels |
-| 130 | <code>三国争霸_v106.vxp</code> | <img src="images/%E4%B8%89%E5%9B%BD%E4%BA%89%E9%9C%B8_v106.png" width="120" alt="三国争霸_v106"> | Captured | 600 frames, extended keys and taps | 240×320, 74 colors, 73283 nonzero pixels |
+| 130 | <code>三国争霸_v106.vxp</code> | <img src="images/%E4%B8%89%E5%9B%BD%E4%BA%89%E9%9C%B8_v106.png" width="120" alt="三国争霸_v106"> | Captured | 600 frames, extended keys and taps | **Recovered.** In-game movement tutorial with both fighters and the HUD. 240×320, 74 colors, 73283 nonzero pixels |
 | 131 | <code>鲨游梦幻西游.vxp</code> | <img src="images/%E9%B2%A8%E6%B8%B8%E6%A2%A6%E5%B9%BB%E8%A5%BF%E6%B8%B8.png" width="120" alt="鲨游梦幻西游"> | Captured | 200 frames, six keys | 240×320, 39 colors, 76800 nonzero pixels |
 | 132 | <code>上海美宁证券之星.vxp</code> | <img src="images/%E4%B8%8A%E6%B5%B7%E7%BE%8E%E5%AE%81%E8%AF%81%E5%88%B8%E4%B9%8B%E6%98%9F.png" width="120" alt="上海美宁证券之星"> | Captured | 200 frames, idle | 240×320, 11 colors, 64893 nonzero pixels |
 | 133 | <code>埃及密码_240x320_CHEN.vxp</code> | <img src="images/%E5%9F%83%E5%8F%8A%E5%AF%86%E7%A0%81_240x320_CHEN.png" width="120" alt="埃及密码_240x320_CHEN"> | Captured | 200 frames, six keys | 240×320, 300 colors, 76770 nonzero pixels |
 | 134 | <code>皇牌实战_240x320_CHEN.vxp</code> | <img src="images/%E7%9A%87%E7%89%8C%E5%AE%9E%E6%88%98_240x320_CHEN.png" width="120" alt="皇牌实战_240x320_CHEN"> | Captured | 200 frames, idle | 240×320, 271 colors, 76800 nonzero pixels |
-| 135 | <code>黄金矿工_240x320_CHEN.vxp</code> | <img src="images/%E9%BB%84%E9%87%91%E7%9F%BF%E5%B7%A5_240x320_CHEN.png" width="120" alt="黄金矿工_240x320_CHEN"> | Captured | 200 frames, idle | 240×320, 271 colors, 76593 nonzero pixels |
+| 135 | <code>黄金矿工_240x320_CHEN.vxp</code> | <img src="images/%E9%BB%84%E9%87%91%E7%9F%BF%E5%B7%A5_240x320_CHEN.png" width="120" alt="黄金矿工_240x320_CHEN"> | Captured | 200 frames, idle | Game title and main menu. 240×320, 271 colors, 76593 nonzero pixels |
 | 136 | <code>极品飞车_240x320_CHEN.vxp</code> | <img src="images/%E6%9E%81%E5%93%81%E9%A3%9E%E8%BD%A6_240x320_CHEN.png" width="120" alt="极品飞车_240x320_CHEN"> | Captured | 200 frames, keys and taps | 240×320, 315 colors, 76628 nonzero pixels |
 | 137 | <code>美女老虎机_240x320_CHEN.vxp</code> | <img src="images/%E7%BE%8E%E5%A5%B3%E8%80%81%E8%99%8E%E6%9C%BA_240x320_CHEN.png" width="120" alt="美女老虎机_240x320_CHEN"> | Captured | 200 frames, idle | 240×320, 217 colors, 75964 nonzero pixels |
 | 138 | <code>跑酷时代_240x320_CHEN.vxp</code> | <img src="images/%E8%B7%91%E9%85%B7%E6%97%B6%E4%BB%A3_240x320_CHEN.png" width="120" alt="跑酷时代_240x320_CHEN"> | Captured | 200 frames, six keys | 240×320, 3 colors, 75709 nonzero pixels |
 | 139 | <code>妄撮_240x320_CHS.vxp</code> | <img src="images/%E5%A6%84%E6%92%AE_240x320_CHS.png" width="120" alt="妄撮_240x320_CHS"> | Captured | 200 frames, idle | 240×320, 116 colors, 76800 nonzero pixels |
 | 140 | <code>幸福滚蛋_240x320_CHEN.vxp</code> | <img src="images/%E5%B9%B8%E7%A6%8F%E6%BB%9A%E8%9B%8B_240x320_CHEN.png" width="120" alt="幸福滚蛋_240x320_CHEN"> | Captured | 200 frames, idle | 240×320, 263 colors, 76800 nonzero pixels |
 | 141 | <code>HAPPY战争_240x320_CHEN.vxp</code> | <img src="images/HAPPY%E6%88%98%E4%BA%89_240x320_CHEN.png" width="120" alt="HAPPY战争_240x320_CHEN"> | Captured | 200 frames, idle | 240×320, 135 colors, 65915 nonzero pixels |
-| 142 | <code>愤怒的小鸟_240x320_SC.vxp</code> | <img src="images/%E6%84%A4%E6%80%92%E7%9A%84%E5%B0%8F%E9%B8%9F_240x320_SC.png" width="120" alt="愤怒的小鸟_240x320_SC"> | Captured | 200 frames, idle | 240×320, 1890 colors, 75866 nonzero pixels |
-| 143 | <code>扑鱼达人_240x320_SC.vxp</code> | <img src="images/%E6%89%91%E9%B1%BC%E8%BE%BE%E4%BA%BA_240x320_SC.png" width="120" alt="扑鱼达人_240x320_SC"> | Captured | 300 frames, keys and taps | 240×320, 8346 colors, 75424 nonzero pixels |
-| 144 | <code>水果忍者_240x320_SC.vxp</code> | <img src="images/%E6%B0%B4%E6%9E%9C%E5%BF%8D%E8%80%85_240x320_SC.png" width="120" alt="水果忍者_240x320_SC"> | Captured | 200 frames, keys and taps | 240×320, 1508 colors, 75140 nonzero pixels |
+| 142 | <code>愤怒的小鸟_240x320_SC.vxp</code> | <img src="images/%E6%84%A4%E6%80%92%E7%9A%84%E5%B0%8F%E9%B8%9F_240x320_SC.png" width="120" alt="愤怒的小鸟_240x320_SC"> | Captured | 200 frames, idle | Game title and start button. 240×320, 1890 colors, 75866 nonzero pixels |
+| 143 | <code>扑鱼达人_240x320_SC.vxp</code> | <img src="images/%E6%89%91%E9%B1%BC%E8%BE%BE%E4%BA%BA_240x320_SC.png" width="120" alt="扑鱼达人_240x320_SC"> | Captured | 300 frames, keys and taps | Underwater playfield with fish, cannon, and HUD. 240×320, 8346 colors, 75424 nonzero pixels |
+| 144 | <code>水果忍者_240x320_SC.vxp</code> | <img src="images/%E6%B0%B4%E6%9E%9C%E5%BF%8D%E8%80%85_240x320_SC.png" width="120" alt="水果忍者_240x320_SC"> | Captured | 200 frames, keys and taps | Mode-selection screen. 240×320, 1508 colors, 75140 nonzero pixels |
 | 145 | <code>生死时速.vxp</code> | <img src="images/%E7%94%9F%E6%AD%BB%E6%97%B6%E9%80%9F.png" width="120" alt="生死时速"> | Captured | 200 frames, six keys | 240×320, 161 colors, 63446 nonzero pixels |
 | 146 | <code>胜利大逃亡.vxp</code> | <img src="images/%E8%83%9C%E5%88%A9%E5%A4%A7%E9%80%83%E4%BA%A1.png" width="120" alt="胜利大逃亡"> | Captured | 200 frames, six keys | 240×320, 141 colors, 67323 nonzero pixels |
 | 147 | <code>水晶迷情.vxp</code> | <img src="images/%E6%B0%B4%E6%99%B6%E8%BF%B7%E6%83%85.png" width="120" alt="水晶迷情"> | Captured | 200 frames, idle | 240×320, 96 colors, 76800 nonzero pixels |
 | 148 | <code>塔罗圣三角.vxp</code> | <img src="images/%E5%A1%94%E7%BD%97%E5%9C%A3%E4%B8%89%E8%A7%92.png" width="120" alt="塔罗圣三角"> | Captured | 200 frames, idle | 240×320, 50 colors, 6683 nonzero pixels |
-| 149 | <code>贪吃蛇.vxp</code> | <img src="images/%E8%B4%AA%E5%90%83%E8%9B%87.png" width="120" alt="贪吃蛇"> | Captured | 400 frames, six keys | 240×320, 441 colors, 76742 nonzero pixels |
+| 149 | <code>贪吃蛇.vxp</code> | <img src="images/%E8%B4%AA%E5%90%83%E8%9B%87.png" width="120" alt="贪吃蛇"> | Captured | 400 frames, six keys | **Recovered.** Game-over screen with the game HUD. 240×320, 441 colors, 76742 nonzero pixels |
 | 150 | <code>天地传说之沉香救母.vxp</code> | <img src="images/%E5%A4%A9%E5%9C%B0%E4%BC%A0%E8%AF%B4%E4%B9%8B%E6%B2%89%E9%A6%99%E6%95%91%E6%AF%8D.png" width="120" alt="天地传说之沉香救母"> | Captured | 200 frames, idle | 240×320, 4 colors, 1357 nonzero pixels |
 | 151 | <code>跳吧跳吧-v106.vxp</code> | <img src="images/%E8%B7%B3%E5%90%A7%E8%B7%B3%E5%90%A7-v106.png" width="120" alt="跳吧跳吧-v106"> | Captured | 200 frames, six keys | 240×320, 495 colors, 75626 nonzero pixels |
 | 152 | <code>蛙人行动.vxp</code> | <img src="images/%E8%9B%99%E4%BA%BA%E8%A1%8C%E5%8A%A8.png" width="120" alt="蛙人行动"> | Captured | 200 frames, keys and taps | 240×320, 69 colors, 6771 nonzero pixels |
@@ -324,7 +281,7 @@ rendering check.
 | 174 | <code>冰人热 Ice Hot People 240x320.vxp</code> | <img src="images/%E5%86%B0%E4%BA%BA%E7%83%AD%20Ice%20Hot%20People%20240x320.png" width="120" alt="冰人热 Ice Hot People 240x320"> | Captured | 200 frames, keys and taps | 240×320, 120 colors, 76701 nonzero pixels |
 | 175 | <code>超级马里奥 SUPER MARIO 240x320.vxp</code> | <img src="images/%E8%B6%85%E7%BA%A7%E9%A9%AC%E9%87%8C%E5%A5%A5%20SUPER%20MARIO%20240x320.png" width="120" alt="超级马里奥 SUPER MARIO 240x320"> | Captured | 200 frames, keys and taps | 240×320, 517 colors, 76486 nonzero pixels |
 | 176 | <code>超级魔法学校 Super Magic School 240x320.vxp</code> | <img src="images/%E8%B6%85%E7%BA%A7%E9%AD%94%E6%B3%95%E5%AD%A6%E6%A0%A1%20Super%20Magic%20School%20240x320.png" width="120" alt="超级魔法学校 Super Magic School 240x320"> | Captured | 200 frames, keys and taps | 240×320, 272 colors, 63880 nonzero pixels |
-| 177 | <code>超人 Superman 240x320.vxp</code> | <img src="images/%E8%B6%85%E4%BA%BA%20Superman%20240x320.png" width="120" alt="超人 Superman 240x320"> | Captured | 600 frames, extended keys and taps | 240×320, 108 colors, 74772 nonzero pixels |
+| 177 | <code>超人 Superman 240x320.vxp</code> | <img src="images/%E8%B6%85%E4%BA%BA%20Superman%20240x320.png" width="120" alt="超人 Superman 240x320"> | Captured | 600 frames, extended keys and taps | **Recovered.** Superman and the scrolling scene. 240×320, 108 colors, 74772 nonzero pixels |
 | 178 | <code>吹裙 Blowing Skirt.vxp</code> | <img src="images/%E5%90%B9%E8%A3%99%20Blowing%20Skirt.png" width="120" alt="吹裙 Blowing Skirt"> | Captured | 200 frames, idle | 240×320, 353 colors, 76787 nonzero pixels |
 | 179 | <code>锤击鼹鼠 Hamering Mole 240x320.vxp</code> | <img src="images/%E9%94%A4%E5%87%BB%E9%BC%B9%E9%BC%A0%20Hamering%20Mole%20240x320.png" width="120" alt="锤击鼹鼠 Hamering Mole 240x320"> | Captured | 200 frames, idle | 240×320, 11 colors, 76348 nonzero pixels |
 | 180 | <code>刺客信条 Assassin Creed 3 ( 完整版和免费版 ).vxp</code> | <img src="images/%E5%88%BA%E5%AE%A2%E4%BF%A1%E6%9D%A1%20Assassin%20Creed%203%20%28%20%E5%AE%8C%E6%95%B4%E7%89%88%E5%92%8C%E5%85%8D%E8%B4%B9%E7%89%88%20%29.png" width="120" alt="刺客信条 Assassin Creed 3 ( 完整版和免费版 )"> | Captured | 200 frames, six keys | 240×320, 12 colors, 2606 nonzero pixels |
@@ -337,8 +294,8 @@ rendering check.
 | 187 | <code>饿鸟 HungryBird 240x320.vxp</code> | <img src="images/%E9%A5%BF%E9%B8%9F%20HungryBird%20240x320.png" width="120" alt="饿鸟 HungryBird 240x320"> | Captured | 200 frames, idle | 240×320, 61 colors, 26488 nonzero pixels |
 | 188 | <code>鳄鱼吃 Crocodile Eat Eat 240x320.vxp</code> | <img src="images/%E9%B3%84%E9%B1%BC%E5%90%83%20Crocodile%20Eat%20Eat%20240x320.png" width="120" alt="鳄鱼吃 Crocodile Eat Eat 240x320"> | Memory fault | 200 frames, idle | 0x00000004. 240×320, 3 colors, 76800 nonzero pixels |
 | 189 | <code>飞人 Flyman 240x320.vxp</code> | <img src="images/%E9%A3%9E%E4%BA%BA%20Flyman%20240x320.png" width="120" alt="飞人 Flyman 240x320"> | Captured | 200 frames, keys and taps | 240×320, 457 colors, 11355 nonzero pixels |
-| 190 | <code>复仇者 Avengers 240x320.vxp</code> | <img src="images/%E5%A4%8D%E4%BB%87%E8%80%85%20Avengers%20240x320.png" width="120" alt="复仇者 Avengers 240x320"> | Captured | 400 frames, six keys | 240×320, 22 colors, 3726 nonzero pixels |
-| 191 | <code>复仇者 TheAvengers 320x480.vxp</code> | <img src="images/%E5%A4%8D%E4%BB%87%E8%80%85%20TheAvengers%20320x480.png" width="120" alt="复仇者 TheAvengers 320x480"> | Network timeout | 4500 frames, idle | The guest reports a connection timeout during startup. 320×480, 2 colors, 153600 nonzero pixels |
+| 190 | <code>复仇者 Avengers 240x320.vxp</code> | <img src="images/%E5%A4%8D%E4%BB%87%E8%80%85%20Avengers%20240x320.png" width="120" alt="复仇者 Avengers 240x320"> | Captured | 400 frames, six keys | **Recovered.** Illustrated game logo. 240×320, 22 colors, 3726 nonzero pixels |
+| 191 | <code>复仇者 TheAvengers 320x480.vxp</code> | <img src="images/%E5%A4%8D%E4%BB%87%E8%80%85%20TheAvengers%20320x480.png" width="120" alt="复仇者 TheAvengers 320x480"> | Network timeout | 4500 frames, idle | **Recovered.** The guest displays a connection timeout dialog during startup. 320×480, 2 colors, 153600 nonzero pixels |
 | 192 | <code>搞笑泡泡 Funny Bubble 240x320.vxp</code> | <img src="images/%E6%90%9E%E7%AC%91%E6%B3%A1%E6%B3%A1%20Funny%20Bubble%20240x320.png" width="120" alt="搞笑泡泡 Funny Bubble 240x320"> | Captured | 200 frames, six keys | 240×320, 682 colors, 76469 nonzero pixels |
 | 193 | <code>公主墙 Princess Wall 320x480.vxp</code> | <img src="images/%E5%85%AC%E4%B8%BB%E5%A2%99%20Princess%20Wall%20320x480.png" width="120" alt="公主墙 Princess Wall 320x480"> | Captured | 200 frames, six keys | 320×480, 340 colors, 152184 nonzero pixels |
 | 194 | <code>古里 Goolie 240x320.vxp</code> | <img src="images/%E5%8F%A4%E9%87%8C%20Goolie%20240x320.png" width="120" alt="古里 Goolie 240x320"> | Captured | 200 frames, six keys | 240×320, 36 colors, 76800 nonzero pixels |
@@ -348,7 +305,7 @@ rendering check.
 | 198 | <code>滑板 Skateboard.vxp</code> | <img src="images/%E6%BB%91%E6%9D%BF%20Skateboard.png" width="120" alt="滑板 Skateboard"> | Captured | 200 frames, idle | 240×320, 66 colors, 45299 nonzero pixels |
 | 199 | <code>欢乐园 Fun Park CN 240x320.vxp</code> | <img src="images/%E6%AC%A2%E4%B9%90%E5%9B%AD%20Fun%20Park%20CN%20240x320.png" width="120" alt="欢乐园 Fun Park CN 240x320"> | Captured | 200 frames, six keys | 240×320, 258 colors, 76721 nonzero pixels |
 | 200 | <code>极品飞车 Dipankar Roy - Need for speed.vxp</code> | <img src="images/%E6%9E%81%E5%93%81%E9%A3%9E%E8%BD%A6%20Dipankar%20Roy%20-%20Need%20for%20speed.png" width="120" alt="极品飞车 Dipankar Roy - Need for speed"> | Captured | 200 frames, keys and taps | 240×320, 315 colors, 76628 nonzero pixels |
-| 201 | <code>极品飞车 Need For Speed 240x320.vxp</code> | <img src="images/%E6%9E%81%E5%93%81%E9%A3%9E%E8%BD%A6%20Need%20For%20Speed%20240x320.png" width="120" alt="极品飞车 Need For Speed 240x320"> | Captured | 200 frames, keys and taps | 240×320, 315 colors, 76628 nonzero pixels |
+| 201 | <code>极品飞车 Need For Speed 240x320.vxp</code> | <img src="images/%E6%9E%81%E5%93%81%E9%A3%9E%E8%BD%A6%20Need%20For%20Speed%20240x320.png" width="120" alt="极品飞车 Need For Speed 240x320"> | Captured | 200 frames, keys and taps | Race in progress with course, car, and lap HUD. 240×320, 315 colors, 76628 nonzero pixels |
 | 202 | <code>极速惊魂 Runaway Car 240x320.vxp</code> | <img src="images/%E6%9E%81%E9%80%9F%E6%83%8A%E9%AD%82%20Runaway%20Car%20240x320.png" width="120" alt="极速惊魂 Runaway Car 240x320"> | Captured | 200 frames, six keys | 240×320, 171 colors, 22106 nonzero pixels |
 | 203 | <code>极限摩托车手 Moto Race 320x480.vxp</code> | <img src="images/%E6%9E%81%E9%99%90%E6%91%A9%E6%89%98%E8%BD%A6%E6%89%8B%20Moto%20Race%20320x480.png" width="120" alt="极限摩托车手 Moto Race 320x480"> | Captured | 200 frames, idle | 320×480, 373 colors, 153527 nonzero pixels |
 | 204 | <code>集结号 The Assembly Cn.vxp</code> | <img src="images/%E9%9B%86%E7%BB%93%E5%8F%B7%20The%20Assembly%20Cn.png" width="120" alt="集结号 The Assembly Cn"> | Captured | 200 frames, six keys | 240×320, 27 colors, 30000 nonzero pixels |
@@ -372,11 +329,11 @@ rendering check.
 | 222 | <code>魔兽争霸 Warcraft 240x320.vxp</code> | <img src="images/%E9%AD%94%E5%85%BD%E4%BA%89%E9%9C%B8%20Warcraft%20240x320.png" width="120" alt="魔兽争霸 Warcraft 240x320"> | Captured | 200 frames, six keys | 240×320, 109 colors, 36304 nonzero pixels |
 | 223 | <code>脑力挑战 Brain Chalange 3.vxp</code> | <img src="images/%E8%84%91%E5%8A%9B%E6%8C%91%E6%88%98%20Brain%20Chalange%203.png" width="120" alt="脑力挑战 Brain Chalange 3"> | Captured | 200 frames, idle | 240×320, 17 colors, 76800 nonzero pixels |
 | 224 | <code>脑力挑战 Brain Challenge 3 240x320.vxp</code> | <img src="images/%E8%84%91%E5%8A%9B%E6%8C%91%E6%88%98%20Brain%20Challenge%203%20240x320.png" width="120" alt="脑力挑战 Brain Challenge 3 240x320"> | Captured | 200 frames, idle | 240×320, 17 colors, 76800 nonzero pixels |
-| 225 | <code>脑力挑战 Brain Challenge 3 320x480.vxp</code> | <img src="images/%E8%84%91%E5%8A%9B%E6%8C%91%E6%88%98%20Brain%20Challenge%203%20320x480.png" width="120" alt="脑力挑战 Brain Challenge 3 320x480"> | First test | 1560 frames, title recipe | The Daily Test reaches its Number Order challenge and responds to taps. 320×480, 7 colors, 153517 nonzero pixels |
+| 225 | <code>脑力挑战 Brain Challenge 3 320x480.vxp</code> | <img src="images/%E8%84%91%E5%8A%9B%E6%8C%91%E6%88%98%20Brain%20Challenge%203%20320x480.png" width="120" alt="脑力挑战 Brain Challenge 3 320x480"> | First test | 1560 frames, title recipe | **Recovered.** The Daily Test reaches its first challenge with the number-order controls and responds to taps. 320×480, 7 colors, 153517 nonzero pixels |
 | 226 | <code>女孩俄罗斯方块 Girl Tetris CN 240x320.vxp</code> | <img src="images/%E5%A5%B3%E5%AD%A9%E4%BF%84%E7%BD%97%E6%96%AF%E6%96%B9%E5%9D%97%20Girl%20Tetris%20CN%20240x320.png" width="120" alt="女孩俄罗斯方块 Girl Tetris CN 240x320"> | Captured | 200 frames, six keys | 240×320, 83 colors, 74457 nonzero pixels |
 | 227 | <code>女孩拼图 Girl Puzzle 240x320.vxp</code> | <img src="images/%E5%A5%B3%E5%AD%A9%E6%8B%BC%E5%9B%BE%20Girl%20Puzzle%20240x320.png" width="120" alt="女孩拼图 Girl Puzzle 240x320"> | Captured | 200 frames, idle | 240×320, 151 colors, 76499 nonzero pixels |
 | 228 | <code>跑酷 Parkour 240x320.vxp</code> | <img src="images/%E8%B7%91%E9%85%B7%20Parkour%20240x320.png" width="120" alt="跑酷 Parkour 240x320"> | Captured | 200 frames, six keys | 240×320, 3 colors, 75709 nonzero pixels |
-| 229 | <code>泡泡疯狂街机 Bubble Frenzy Arcrade Nokia 220 225 215 222.vxp</code> | <img src="images/%E6%B3%A1%E6%B3%A1%E7%96%AF%E7%8B%82%E8%A1%97%E6%9C%BA%20Bubble%20Frenzy%20Arcrade%20Nokia%20220%20225%20215%20222.png" width="120" alt="泡泡疯狂街机 Bubble Frenzy Arcrade Nokia 220 225 215 222"> | Captured | 200 frames, keys and taps | 240×320, 327 colors, 76800 nonzero pixels |
+| 229 | <code>泡泡疯狂街机 Bubble Frenzy Arcrade Nokia 220 225 215 222.vxp</code> | <img src="images/%E6%B3%A1%E6%B3%A1%E7%96%AF%E7%8B%82%E8%A1%97%E6%9C%BA%20Bubble%20Frenzy%20Arcrade%20Nokia%20220%20225%20215%20222.png" width="120" alt="泡泡疯狂街机 Bubble Frenzy Arcrade Nokia 220 225 215 222"> | Captured | 200 frames, keys and taps | **Recovered.** Illustrated loading screen. 240×320, 327 colors, 76800 nonzero pixels |
 | 230 | <code>泡泡猎人 Bubble Hunter 240x320.vxp</code> | <img src="images/%E6%B3%A1%E6%B3%A1%E7%8C%8E%E4%BA%BA%20Bubble%20Hunter%20240x320.png" width="120" alt="泡泡猎人 Bubble Hunter 240x320"> | Captured | 200 frames, six keys | 240×320, 373 colors, 75390 nonzero pixels |
 | 231 | <code>汽车难题 Car Puzzle 240x320.vxp</code> | <img src="images/%E6%B1%BD%E8%BD%A6%E9%9A%BE%E9%A2%98%20Car%20Puzzle%20240x320.png" width="120" alt="汽车难题 Car Puzzle 240x320"> | Captured | 200 frames, idle | 240×320, 277 colors, 76499 nonzero pixels |
 | 232 | <code>切片水果 Slice Fruit 240x320.vxp</code> | <img src="images/%E5%88%87%E7%89%87%E6%B0%B4%E6%9E%9C%20Slice%20Fruit%20240x320.png" width="120" alt="切片水果 Slice Fruit 240x320"> | Captured | 200 frames, idle | 240×320, 3 colors, 936 nonzero pixels |
@@ -385,7 +342,7 @@ rendering check.
 | 235 | <code>赛车追逐 Car Race 240x320.vxp</code> | <img src="images/%E8%B5%9B%E8%BD%A6%E8%BF%BD%E9%80%90%20Car%20Race%20240x320.png" width="120" alt="赛车追逐 Car Race 240x320"> | Captured | 200 frames, six keys | 240×320, 497 colors, 76800 nonzero pixels |
 | 236 | <code>三大帝国 Three Kingdoms Magestic 240x320.vxp</code> | <img src="images/%E4%B8%89%E5%A4%A7%E5%B8%9D%E5%9B%BD%20Three%20Kingdoms%20Magestic%20240x320.png" width="120" alt="三大帝国 Three Kingdoms Magestic 240x320"> | Captured | 200 frames, idle | 240×320, 3 colors, 526 nonzero pixels |
 | 237 | <code>神庙逃亡 Temple Run.vxp</code> | <img src="images/%E7%A5%9E%E5%BA%99%E9%80%83%E4%BA%A1%20Temple%20Run.png" width="120" alt="神庙逃亡 Temple Run"> | Captured | 200 frames, six keys | 240×320, 3 colors, 75709 nonzero pixels |
-| 238 | <code>神奇蜘蛛侠(1) The Amazing Spider-Man (1).vxp</code> | <img src="images/%E7%A5%9E%E5%A5%87%E8%9C%98%E8%9B%9B%E4%BE%A0%281%29%20The%20Amazing%20Spider-Man%20%281%29.png" width="120" alt="神奇蜘蛛侠(1) The Amazing Spider-Man (1)"> | Partial game image | 900 frames, title recipe | The trial renders the character and scene with visible background artifacts. 240×320, 38 colors, 75888 nonzero pixels |
+| 238 | <code>神奇蜘蛛侠(1) The Amazing Spider-Man (1).vxp</code> | <img src="images/%E7%A5%9E%E5%A5%87%E8%9C%98%E8%9B%9B%E4%BE%A0%281%29%20The%20Amazing%20Spider-Man%20%281%29.png" width="120" alt="神奇蜘蛛侠(1) The Amazing Spider-Man (1)"> | Partial game image | 900 frames, title recipe | **Recovered.** Demo character and street scene with background tile artifacts. 240×320, 38 colors, 75888 nonzero pixels |
 | 239 | <code>使命召唤 Call Of Duty 240x320.vxp</code> | <img src="images/%E4%BD%BF%E5%91%BD%E5%8F%AC%E5%94%A4%20Call%20Of%20Duty%20240x320.png" width="120" alt="使命召唤 Call Of Duty 240x320"> | Memory fault | 200 frames, idle | 0x00000012. 240×320, 2 colors, 878 nonzero pixels |
 | 240 | <code>撕连衣裙 Tear Dress TS.vxp</code> | <img src="images/%E6%92%95%E8%BF%9E%E8%A1%A3%E8%A3%99%20Tear%20Dress%20TS.png" width="120" alt="撕连衣裙 Tear Dress TS"> | Captured | 200 frames, idle | 240×320, 244 colors, 76800 nonzero pixels |
 | 241 | <code>锁定D块俄罗斯方块 Lock D Block TETRIS 240x320.vxp</code> | <img src="images/%E9%94%81%E5%AE%9AD%E5%9D%97%E4%BF%84%E7%BD%97%E6%96%AF%E6%96%B9%E5%9D%97%20Lock%20D%20Block%20TETRIS%20240x320.png" width="120" alt="锁定D块俄罗斯方块 Lock D Block TETRIS 240x320"> | Captured | 200 frames, idle | 240×320, 3078 colors, 76800 nonzero pixels |
@@ -397,7 +354,7 @@ rendering check.
 | 247 | <code>午夜水池3 Midnight Pool 3.vxp</code> | <img src="images/%E5%8D%88%E5%A4%9C%E6%B0%B4%E6%B1%A03%20Midnight%20Pool%203.png" width="120" alt="午夜水池3 Midnight Pool 3"> | Captured | 200 frames, idle | 240×320, 31 colors, 14466 nonzero pixels |
 | 248 | <code>现代战争2完整版比拉尔 Modern combat 2 full version BILAL.vxp</code> | <img src="images/%E7%8E%B0%E4%BB%A3%E6%88%98%E4%BA%892%E5%AE%8C%E6%95%B4%E7%89%88%E6%AF%94%E6%8B%89%E5%B0%94%20Modern%20combat%202%20full%20version%20BILAL.png" width="120" alt="现代战争2完整版比拉尔 Modern combat 2 full version BILAL"> | Captured | 200 frames, six keys | 240×320, 12 colors, 58176 nonzero pixels |
 | 249 | <code>香蕉战争 Banana War 240x320.vxp</code> | <img src="images/%E9%A6%99%E8%95%89%E6%88%98%E4%BA%89%20Banana%20War%20240x320.png" width="120" alt="香蕉战争 Banana War 240x320"> | Captured | 200 frames, idle | 240×320, 11 colors, 76348 nonzero pixels |
-| 250 | <code>小大城市移动免费增值 Little Big City Mobile Freemium.vxp</code> | <img src="images/%E5%B0%8F%E5%A4%A7%E5%9F%8E%E5%B8%82%E7%A7%BB%E5%8A%A8%E5%85%8D%E8%B4%B9%E5%A2%9E%E5%80%BC%20Little%20Big%20City%20Mobile%20Freemium.png" width="120" alt="小大城市移动免费增值 Little Big City Mobile Freemium"> | Captured | 600 frames, extended keys and taps | 240×320, 189 colors, 75353 nonzero pixels |
+| 250 | <code>小大城市移动免费增值 Little Big City Mobile Freemium.vxp</code> | <img src="images/%E5%B0%8F%E5%A4%A7%E5%9F%8E%E5%B8%82%E7%A7%BB%E5%8A%A8%E5%85%8D%E8%B4%B9%E5%A2%9E%E5%80%BC%20Little%20Big%20City%20Mobile%20Freemium.png" width="120" alt="小大城市移动免费增值 Little Big City Mobile Freemium"> | Captured | 600 frames, extended keys and taps | **Recovered.** In-game map with a building and the HUD. 240×320, 189 colors, 75353 nonzero pixels |
 | 251 | <code>小行星 多屏幕 Asteroids Multi-Screen.vxp</code> | <img src="images/%E5%B0%8F%E8%A1%8C%E6%98%9F%20%E5%A4%9A%E5%B1%8F%E5%B9%95%20Asteroids%20Multi-Screen.png" width="120" alt="小行星 多屏幕 Asteroids Multi-Screen"> | Captured | 200 frames, idle | 240×320, 3 colors, 2918 nonzero pixels |
 | 252 | <code>小行星 Asteroids 320x480.vxp</code> | <img src="images/%E5%B0%8F%E8%A1%8C%E6%98%9F%20Asteroids%20320x480.png" width="120" alt="小行星 Asteroids 320x480"> | Captured | 200 frames, idle | 320×480, 2 colors, 2542 nonzero pixels |
 | 253 | <code>星际大战 Starwars 240x320.vxp</code> | <img src="images/%E6%98%9F%E9%99%85%E5%A4%A7%E6%88%98%20Starwars%20240x320.png" width="120" alt="星际大战 Starwars 240x320"> | Captured | 200 frames, six keys | 240×320, 875 colors, 68094 nonzero pixels |
@@ -410,7 +367,7 @@ rendering check.
 | 260 | <code>有趣的盒子 Funbox.vxp</code> | <img src="images/%E6%9C%89%E8%B6%A3%E7%9A%84%E7%9B%92%E5%AD%90%20Funbox.png" width="120" alt="有趣的盒子 Funbox"> | Captured | 200 frames, idle | 240×320, 1971 colors, 76800 nonzero pixels |
 | 261 | <code>扎普赛车 Zapper Racing 240x320.vxp</code> | <img src="images/%E6%89%8E%E6%99%AE%E8%B5%9B%E8%BD%A6%20Zapper%20Racing%20240x320.png" width="120" alt="扎普赛车 Zapper Racing 240x320"> | Captured | 200 frames, idle | 240×320, 250 colors, 75328 nonzero pixels |
 | 262 | <code>战争之家 HOUSE OF WAR 240x320.vxp</code> | <img src="images/%E6%88%98%E4%BA%89%E4%B9%8B%E5%AE%B6%20HOUSE%20OF%20WAR%20240x320.png" width="120" alt="战争之家 HOUSE OF WAR 240x320"> | Captured | 200 frames, six keys | 240×320, 212 colors, 75559 nonzero pixels |
-| 263 | <code>真实足球 Real Football 2012 240x320.vxp</code> | <img src="images/%E7%9C%9F%E5%AE%9E%E8%B6%B3%E7%90%83%20Real%20Football%202012%20240x320.png" width="120" alt="真实足球 Real Football 2012 240x320"> | Captured | 200 frames, idle | 240×320, 21 colors, 74768 nonzero pixels |
+| 263 | <code>真实足球 Real Football 2012 240x320.vxp</code> | <img src="images/%E7%9C%9F%E5%AE%9E%E8%B6%B3%E7%90%83%20Real%20Football%202012%20240x320.png" width="120" alt="真实足球 Real Football 2012 240x320"> | Captured | 200 frames, idle | **Recovered.** Language-selection screen. 240×320, 21 colors, 74768 nonzero pixels |
 | 264 | <code>终极格斗 Ultimate Fighting 240x320.vxp</code> | <img src="images/%E7%BB%88%E6%9E%81%E6%A0%BC%E6%96%97%20Ultimate%20Fighting%20240x320.png" width="120" alt="终极格斗 Ultimate Fighting 240x320"> | Captured | 200 frames, six keys | 240×320, 53 colors, 10344 nonzero pixels |
 | 265 | <code>自行车冒险 Bike Adventure 176x220.vxp</code> | <img src="images/%E8%87%AA%E8%A1%8C%E8%BD%A6%E5%86%92%E9%99%A9%20Bike%20Adventure%20176x220.png" width="120" alt="自行车冒险 Bike Adventure 176x220"> | Guest exited | 200 frames, idle | 176×220, 2334 colors, 38720 nonzero pixels |
 | 266 | <code>自行车冒险 Bike Adventure 240x320.vxp</code> | <img src="images/%E8%87%AA%E8%A1%8C%E8%BD%A6%E5%86%92%E9%99%A9%20Bike%20Adventure%20240x320.png" width="120" alt="自行车冒险 Bike Adventure 240x320"> | Guest exited | 200 frames, idle | 240×320, 3092 colors, 76800 nonzero pixels |
@@ -418,15 +375,15 @@ rendering check.
 | 268 | <code>足球明星之谜 Soccer Star Puzzle 240x320.vxp</code> | <img src="images/%E8%B6%B3%E7%90%83%E6%98%8E%E6%98%9F%E4%B9%8B%E8%B0%9C%20Soccer%20Star%20Puzzle%20240x320.png" width="120" alt="足球明星之谜 Soccer Star Puzzle 240x320"> | Captured | 200 frames, idle | 240×320, 277 colors, 76499 nonzero pixels |
 | 269 | <code>钻石扭转者 Diamond Twister 2 Nokia 225 mre.vxp</code> | <img src="images/%E9%92%BB%E7%9F%B3%E6%89%AD%E8%BD%AC%E8%80%85%20Diamond%20Twister%202%20Nokia%20225%20mre.png" width="120" alt="钻石扭转者 Diamond Twister 2 Nokia 225 mre"> | Captured | 200 frames, six keys | 240×320, 9 colors, 75940 nonzero pixels |
 | 270 | <code>G-FLY CN 240x320.vxp</code> | <img src="images/G-FLY%20CN%20240x320.png" width="120" alt="G-FLY CN 240x320"> | Captured | 200 frames, idle | 240×320, 50 colors, 6683 nonzero pixels |
-| 271 | <code>Gameloft商店直播 Gameloft store live (works in nokia 220,225,222).vxp</code> | <img src="images/Gameloft%E5%95%86%E5%BA%97%E7%9B%B4%E6%92%AD%20Gameloft%20store%20live%20%28works%20in%20nokia%20220%2C225%2C222%29.png" width="120" alt="Gameloft商店直播 Gameloft store live (works in nokia 220,225,222)"> | Startup prompt | 200 frames, idle | Reports that the SIM card is missing. 240×320, 3 colors, 32625 nonzero pixels |
+| 271 | <code>Gameloft商店直播 Gameloft store live (works in nokia 220,225,222).vxp</code> | <img src="images/Gameloft%E5%95%86%E5%BA%97%E7%9B%B4%E6%92%AD%20Gameloft%20store%20live%20%28works%20in%20nokia%20220%2C225%2C222%29.png" width="120" alt="Gameloft商店直播 Gameloft store live (works in nokia 220,225,222)"> | Startup prompt | 200 frames, idle | **Recovered.** Startup dialog reporting that the SIM card is missing. 240×320, 3 colors, 32625 nonzero pixels |
 | 272 | <code>Games.vxp</code> | <img src="images/Games.png" width="120" alt="Games"> | Captured | 200 frames, idle | 240×320, 302 colors, 41593 nonzero pixels |
 | 273 | <code>Gt赛车 Gt racing.vxp</code> | <img src="images/Gt%E8%B5%9B%E8%BD%A6%20Gt%20racing.png" width="120" alt="Gt赛车 Gt racing"> | Captured | 200 frames, idle | 240×320, 7 colors, 35757 nonzero pixels |
 | 274 | <code>Humayun Rashid - 哆啦A梦和大雄冒险.vxp</code> | — | Truncated package | — | Missing compressed-image descriptor and resource data |
 | 275 | <code>Koushik Mandal - 寿司对对碰.vxp</code> | <img src="images/Koushik%20Mandal%20-%20%E5%AF%BF%E5%8F%B8%E5%AF%B9%E5%AF%B9%E7%A2%B0.png" width="120" alt="Koushik Mandal - 寿司对对碰"> | Captured | 200 frames, idle | 240×320, 2 colors, 144 nonzero pixels |
-| 276 | <code>N.O.V.A.3 240x320.vxp</code> | <img src="images/N.O.V.A.3%20240x320.png" width="120" alt="N.O.V.A.3 240x320"> | Captured | 300 frames, idle | 240×320, 5 colors, 6386 nonzero pixels |
+| 276 | <code>N.O.V.A.3 240x320.vxp</code> | <img src="images/N.O.V.A.3%20240x320.png" width="120" alt="N.O.V.A.3 240x320"> | Captured | 300 frames, idle | Language-selection screen. 240×320, 5 colors, 6386 nonzero pixels |
 | 277 | <code>Pragathees Waran - 小车公式赛车2.vxp</code> | <img src="images/Pragathees%20Waran%20-%20%E5%B0%8F%E8%BD%A6%E5%85%AC%E5%BC%8F%E8%B5%9B%E8%BD%A62.png" width="120" alt="Pragathees Waran - 小车公式赛车2"> | Captured | 200 frames, six keys | 240×320, 64 colors, 76787 nonzero pixels |
 | 278 | <code>Tap Tap Tap 240x320.vxp</code> | <img src="images/Tap%20Tap%20Tap%20240x320.png" width="120" alt="Tap Tap Tap 240x320"> | Captured | 200 frames, idle | 240×320, 2 colors, 144 nonzero pixels |
-| 279 | <code>QCS反恐特警_v100.vxp</code> | <img src="images/QCS%E5%8F%8D%E6%81%90%E7%89%B9%E8%AD%A6_v100.png" width="120" alt="QCS反恐特警_v100"> | Captured | 200 frames, six keys | 240×320, 14 colors, 49752 nonzero pixels |
+| 279 | <code>QCS反恐特警_v100.vxp</code> | <img src="images/QCS%E5%8F%8D%E6%81%90%E7%89%B9%E8%AD%A6_v100.png" width="120" alt="QCS反恐特警_v100"> | Captured | 200 frames, six keys | **Recovered.** Mission information panel. 240×320, 14 colors, 49752 nonzero pixels |
 | 280 | <code>QQ斗地主_v102.vxp</code> | <img src="images/QQ%E6%96%97%E5%9C%B0%E4%B8%BB_v102.png" width="120" alt="QQ斗地主_v102"> | Captured | 200 frames, idle | 240×320, 114 colors, 76528 nonzero pixels |
 | 281 | <code>保龄球_240X400_SC.vxp</code> | <img src="images/%E4%BF%9D%E9%BE%84%E7%90%83_240X400_SC.png" width="120" alt="保龄球_240X400_SC"> | Captured | 200 frames, six keys | 240×400, 537 colors, 93771 nonzero pixels |
 | 282 | <code>暴力摩托_240X400_SC.vxp</code> | <img src="images/%E6%9A%B4%E5%8A%9B%E6%91%A9%E6%89%98_240X400_SC.png" width="120" alt="暴力摩托_240X400_SC"> | Captured | 200 frames, six keys | 240×400, 70 colors, 33977 nonzero pixels |
@@ -463,7 +420,7 @@ rendering check.
 | 313 | <code>愤怒的小鸟_320X480_SC.vxp</code> | <img src="images/%E6%84%A4%E6%80%92%E7%9A%84%E5%B0%8F%E9%B8%9F_320X480_SC.png" width="120" alt="愤怒的小鸟_320X480_SC"> | Captured | 200 frames, idle | 320×480, 1793 colors, 151211 nonzero pixels |
 | 314 | <code>扑鱼达人_320X480_SC.vxp</code> | <img src="images/%E6%89%91%E9%B1%BC%E8%BE%BE%E4%BA%BA_320X480_SC.png" width="120" alt="扑鱼达人_320X480_SC"> | Captured | 200 frames, idle | 320×480, 14037 colors, 153237 nonzero pixels |
 | 315 | <code>水果忍者_320X480_SC.vxp</code> | <img src="images/%E6%B0%B4%E6%9E%9C%E5%BF%8D%E8%80%85_320X480_SC.png" width="120" alt="水果忍者_320X480_SC"> | Captured | 200 frames, idle | 320×480, 1593 colors, 151745 nonzero pixels |
-| 316 | <code>武林OL2.0.vxp</code> | <img src="images/%E6%AD%A6%E6%9E%97OL2.0.png" width="120" alt="武林OL2.0"> | Title screen | 200 frames, idle | The title screen renders. Online gameplay remains unverified. 320×480, 300 colors, 153386 nonzero pixels |
+| 316 | <code>武林OL2.0.vxp</code> | <img src="images/%E6%AD%A6%E6%9E%97OL2.0.png" width="120" alt="武林OL2.0"> | Title screen | 200 frames, idle | **Recovered.** Illustrated title screen. Online gameplay remains unverified. 320×480, 300 colors, 153386 nonzero pixels |
 | 317 | <code>保龄球_480X800_SC.vxp</code> | <img src="images/%E4%BF%9D%E9%BE%84%E7%90%83_480X800_SC.png" width="120" alt="保龄球_480X800_SC"> | Captured | 200 frames, six keys | 480×800, 567 colors, 381883 nonzero pixels |
 | 318 | <code>暴力摩托_480X800_SC.vxp</code> | <img src="images/%E6%9A%B4%E5%8A%9B%E6%91%A9%E6%89%98_480X800_SC.png" width="120" alt="暴力摩托_480X800_SC"> | Captured | 200 frames, six keys | 480×800, 253 colors, 130786 nonzero pixels |
 | 319 | <code>平衡滚球_480X800_SC.vxp</code> | <img src="images/%E5%B9%B3%E8%A1%A1%E6%BB%9A%E7%90%83_480X800_SC.png" width="120" alt="平衡滚球_480X800_SC"> | Captured | 200 frames, idle | 480×800, 22 colors, 382512 nonzero pixels |

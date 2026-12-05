@@ -15,41 +15,42 @@ ROOT = Path(__file__).resolve().parent.parent
 DOC = ROOT / "docs" / "Game-Compatibility.md"
 OUT = ROOT / "site" / "js" / "compat-data.js"
 
-# Rows look like:
-#   | 1 | Title (`file.vxp`, MRE) | 240x320 | frame 12 | Boots | notes | notes |
-# The old form used an <img> tag in the capture column; both are accepted.
-ROW = re.compile(
-    r"^\|\s*(\d+)\s*\|\s*(.+?)\s*\|\s*([^|]+?)\s*"
-    r"\|\s*(.+?)\s*\|\s*([^|]+?)\s*"
-    r"\|\s*([^|]+?)\s*\|\s*(.+?)\s*\|$"
-)
-PACKAGE = re.compile(r"`([^`]+\.(?:vxp|axf))`")
+PACKAGE = re.compile(r"<code>([^<]+\.(?:vxp|axf))</code>")
 IMAGE = re.compile(r'<img src="([^"]+)"')
+METRICS = re.compile(r"(\d+×\d+), \d+ colors?, \d+ nonzero pixels$")
 
 
 def main() -> int:
     text = DOC.read_text(encoding="utf-8")
     entries = []
     for line in text.splitlines():
-        match = ROW.match(line.strip())
-        if not match:
+        if not line.startswith("| "):
             continue
-        number, package_cell, screen, capture, status, capture_notes, note = match.groups()
+        cells = [cell.strip() for cell in line.split("|")[1:-1]]
+        if len(cells) != 6 or not cells[0].isdecimal():
+            continue
+        number, package_cell, screenshot, status, capture, details = cells
+        if status not in {"Playable", "Boots"}:
+            continue
+
         pkg = PACKAGE.search(package_cell)
-        image = IMAGE.search(capture)
-        if not pkg:
-            continue
+        image = IMAGE.search(screenshot)
+        metrics = METRICS.search(details)
+        if not (pkg and image and metrics):
+            print(f"Invalid featured capture row {number} in {DOC}", file=sys.stderr)
+            return 1
         filename = pkg.group(1)
-        title = package_cell.split("(", 1)[0].strip()
+        title = package_cell[:pkg.start()].removesuffix(" (").strip()
+        capture_notes, _, note = details[:metrics.start()].removesuffix("<br>").partition("<br>")
         entries.append(
             {
                 "n": int(number),
                 "package": filename,
                 "title": title or filename.rsplit(".", 1)[0],
-                "screen": screen.strip(),
-                "capture": IMAGE.sub("", capture).strip() or "—",
-                "image": image.group(1).strip() if image else "",
-                "status": status.strip(),
+                "screen": metrics.group(1),
+                "capture": capture,
+                "image": image.group(1),
+                "status": status,
                 "captureNotes": capture_notes.strip(),
                 "note": note.strip(),
             }
@@ -59,6 +60,7 @@ def main() -> int:
         print(f"No compatibility rows found in {DOC}", file=sys.stderr)
         return 1
 
+    entries.sort(key=lambda entry: entry["status"] != "Playable")
     payload = json.dumps(entries, ensure_ascii=False, indent=2)
     OUT.parent.mkdir(parents=True, exist_ok=True)
     OUT.write_text(
