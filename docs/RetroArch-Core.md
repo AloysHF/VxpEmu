@@ -24,6 +24,10 @@ Prebuilt cores for Windows, macOS, Linux (x86_64, aarch64, i686, armhf),
 Android, iOS, webOS, and the browser (EmulatorJS) come from the rolling
 `nightly-build` release.
 
+Nintendo Switch 1 and 2 builds (`vxpemu-switch1-libretro.tar.gz`,
+`vxpemu-switch2-libretro.tar.gz`) ship in the same release; see
+[Switch Libretro Core](Switch-Libretro-Core.md).
+
 ## Content
 
 - Extensions: `.vxp` (VRE and MRE), `.axf` (VRE 1.x)
