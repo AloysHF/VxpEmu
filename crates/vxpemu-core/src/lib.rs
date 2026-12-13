@@ -38,6 +38,7 @@ pub mod resources;
 pub mod save_state;
 pub mod tags;
 pub mod vfs;
+pub mod virtual_keypad;
 pub mod vsprintf;
 
 pub use cpu::{ApiCall, Cpu, StepOutcome};

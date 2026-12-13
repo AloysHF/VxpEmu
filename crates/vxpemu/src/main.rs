@@ -12,6 +12,7 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 
 use vxpemu_core::display::ScreenSize;
+use vxpemu_core::virtual_keypad::{self, KeypadHold, Layout};
 use vxpemu_core::{read_package_info, VxpKey, VxpMachine, FRAME_RATE};
 
 /// Host-key to guest-key mapping, following the feature-phone frontends in
@@ -51,6 +52,11 @@ struct Args {
     /// Positive integer scale factor for the interactive window.
     #[arg(long, default_value_t = 2, value_parser = clap::value_parser!(u32).range(1..))]
     scale: u32,
+
+    /// Draw an on-screen phone keypad below the guest screen. Click or drag
+    /// on it to press keys; the guest screen keeps its touch/pen input.
+    #[arg(long)]
+    virtual_keypad: bool,
 
     /// Emulated panel size as `WIDTHxHEIGHT`. Defaults to the size named by
     /// the package path, then to 240x320.
@@ -166,12 +172,51 @@ fn rgb565_to_0rgb(pixel: u16) -> u32 {
     0xFF00_0000 | ((r << 3) | (r >> 2)) << 16 | ((g << 2) | (g >> 4)) << 8 | ((b << 3) | (b >> 2))
 }
 
-/// Present the guest screen in an interactive window until Escape or close.
-fn run_window(machine: &mut VxpMachine, scale: u32) -> Result<()> {
+/// Compose the presented canvas: guest pixels on top, keypad dock below when
+/// enabled. Returns the canvas width and height.
+fn compose_frame(
+    canvas: &mut Vec<u16>,
+    machine: &VxpMachine,
+    keypad: bool,
+    held: Option<VxpKey>,
+) -> (usize, usize) {
     let (width, height) = (
         usize::from(machine.screen().width()),
         usize::from(machine.screen().height()),
     );
+    let canvas_height = if keypad {
+        Layout::canvas_height(width as u32, height as u32) as usize
+    } else {
+        height
+    };
+    canvas.clear();
+    canvas.resize(width * canvas_height, 0);
+    canvas[..width * height].copy_from_slice(machine.screen().pixels());
+    if keypad {
+        virtual_keypad::draw(
+            canvas,
+            width as u32,
+            canvas_height as u32,
+            height as u32,
+            held,
+        );
+    }
+    (width, canvas_height)
+}
+
+/// Present the guest screen in an interactive window until Escape or close.
+fn run_window(machine: &mut VxpMachine, scale: u32, keypad: bool) -> Result<()> {
+    let (width, height) = (
+        usize::from(machine.screen().width()),
+        usize::from(machine.screen().height()),
+    );
+    let canvas_height = if keypad {
+        Layout::canvas_height(width as u32, height as u32) as usize
+    } else {
+        height
+    };
+    let layout = Layout::new(width as u32, height as u32);
+    let scale_i32 = scale as i32;
     let title = machine
         .package()
         .app_name
@@ -180,13 +225,15 @@ fn run_window(machine: &mut VxpMachine, scale: u32) -> Result<()> {
     let mut window = Window::new(
         &format!("VxpEmu — {title}"),
         width * scale as usize,
-        height * scale as usize,
+        canvas_height * scale as usize,
         WindowOptions::default(),
     )
     .context("failed to open window")?;
     window.set_target_fps(FRAME_RATE as usize);
 
-    let mut buffer = vec![0u32; width * height];
+    let mut canvas = vec![0u16; width * canvas_height];
+    let mut buffer = vec![0u32; width * canvas_height];
+    let mut hold = KeypadHold::new();
     let mut halt_logged = false;
 
     while window.is_open() {
@@ -194,24 +241,46 @@ fn run_window(machine: &mut VxpMachine, scale: u32) -> Result<()> {
             break;
         }
         let held = window.get_keys();
-        for (host, guest) in KEY_MAP {
-            if held.contains(host) {
-                machine.keypad_mut().press(*guest);
-            } else {
-                machine.keypad_mut().release(*guest);
-            }
-        }
+        let mut pressed: Vec<VxpKey> = KEY_MAP
+            .iter()
+            .filter(|(host, _)| held.contains(host))
+            .map(|(_, guest)| *guest)
+            .collect();
 
         // The emulated panel is a touch screen: a mouse button held over the
-        // window is a finger on the glass, and dragging is a pen move.
-        match window.get_mouse_down(MouseButton::Left) {
-            true => {
-                if let Some((x, y)) = window.get_mouse_pos(MouseMode::Discard) {
-                    let point = ((x as i32) / scale as i32, (y as i32) / scale as i32);
-                    machine.pen_to(point.0, point.1);
-                }
+        // window is a finger on the glass, and dragging is a pen move. With
+        // the keypad dock on, a press below the guest screen lands on a key
+        // instead.
+        let point = window
+            .get_mouse_pos(MouseMode::Discard)
+            .map(|(x, y)| (x as i32 / scale_i32, y as i32 / scale_i32));
+        match (keypad, window.get_mouse_down(MouseButton::Left), point) {
+            (true, true, Some(point)) if point.1 >= height as i32 => {
+                hold.set(layout.button_at(point.0, point.1).map(|button| button.key));
+                machine.pen_lift();
             }
-            false => machine.pen_lift(),
+            (true, true, Some(point)) => {
+                hold.clear();
+                machine.pen_to(point.0, point.1);
+            }
+            (true, _, _) => {
+                hold.clear();
+                machine.pen_lift();
+            }
+            (false, true, Some(point)) => machine.pen_to(point.0, point.1),
+            (false, _, _) => machine.pen_lift(),
+        }
+        if let Some(key) = hold.held() {
+            if !pressed.contains(&key) {
+                pressed.push(key);
+            }
+        }
+        for key in virtual_keypad::keys() {
+            if pressed.contains(&key) {
+                machine.keypad_mut().press(key);
+            } else {
+                machine.keypad_mut().release(key);
+            }
         }
 
         machine.run_frame();
@@ -220,11 +289,12 @@ fn run_window(machine: &mut VxpMachine, scale: u32) -> Result<()> {
             halt_logged = true;
         }
 
-        for (output, &pixel) in buffer.iter_mut().zip(machine.screen().pixels()) {
+        compose_frame(&mut canvas, machine, keypad, hold.held());
+        for (output, &pixel) in buffer.iter_mut().zip(&canvas) {
             *output = rgb565_to_0rgb(pixel);
         }
         window
-            .update_with_buffer(&buffer, width, height)
+            .update_with_buffer(&buffer, width, canvas_height)
             .context("failed to present frame")?;
     }
     Ok(())
@@ -336,10 +406,11 @@ fn main() -> Result<()> {
         for _ in 0..frames_total {
             machine.run_frame();
         }
-        let screen = machine.screen();
-        let (nonzero, colors) = frame_statistics(screen);
+        let (nonzero, colors) = frame_statistics(machine.screen());
         println!("frame nonzero={} colors={}", nonzero, colors);
-        let png = encode_png(screen)?;
+        let mut canvas = Vec::new();
+        let (width, height) = compose_frame(&mut canvas, &machine, args.virtual_keypad, None);
+        let png = encode_png(&canvas, width, height)?;
         std::fs::write(&out, png)
             .with_context(|| format!("writing screenshot {}", out.display()))?;
         println!("wrote {}", out.display());
@@ -367,16 +438,15 @@ fn main() -> Result<()> {
         return Ok(());
     }
 
-    run_window(&mut machine, args.scale)
+    run_window(&mut machine, args.scale, args.virtual_keypad)
 }
 
-/// Encode the screen as an RGB8 PNG (expand RGB565 on the way out).
-fn encode_png(screen: &vxpemu_core::Screen) -> Result<Vec<u8>> {
+/// Encode RGB565 pixels as an RGB8 PNG.
+fn encode_png(pixels: &[u16], width: usize, height: usize) -> Result<Vec<u8>> {
     use image::{ExtendedColorType, ImageEncoder};
 
-    let (w, h) = (usize::from(screen.width()), usize::from(screen.height()));
-    let mut rgb = Vec::with_capacity(w * h * 3);
-    for px in screen.pixels() {
+    let mut rgb = Vec::with_capacity(width * height * 3);
+    for &px in pixels {
         let r = ((px >> 11) & 0x1F) as u8;
         let g = ((px >> 5) & 0x3F) as u8;
         let b = (px & 0x1F) as u8;
@@ -388,7 +458,7 @@ fn encode_png(screen: &vxpemu_core::Screen) -> Result<Vec<u8>> {
     }
     let mut buf = Vec::new();
     let encoder = image::codecs::png::PngEncoder::new(&mut buf);
-    encoder.write_image(&rgb, w as u32, h as u32, ExtendedColorType::Rgb8)?;
+    encoder.write_image(&rgb, width as u32, height as u32, ExtendedColorType::Rgb8)?;
     Ok(buf)
 }
 
@@ -404,6 +474,11 @@ mod tests {
         assert_eq!(args.frames, 60);
         assert!(!args.headless);
         assert!(!args.info);
+        assert!(!args.virtual_keypad);
+
+        let args =
+            Args::try_parse_from(["vxpemu", "app.vxp", "--headless", "--virtual-keypad"]).unwrap();
+        assert!(args.virtual_keypad);
 
         let args = Args::try_parse_from([
             "vxpemu",

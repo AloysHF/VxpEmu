@@ -47,7 +47,32 @@ Nintendo Switch 1 and 2 builds (`vxpemu-switch1-libretro.tar.gz`,
 | Start | `5` |
 | Select | `*` |
 
-The core currently accepts keypad input through RetroPad.
+The pointer device (mouse or touchscreen) is guest pen input on the emulated
+phone screen, which touch-only titles rely on.
+
+## Core options
+
+| Option | Values | Default |
+|---|---|---|
+| Virtual Phone Keypad | disabled / enabled | disabled |
+
+### Virtual Phone Keypad
+
+When enabled, the core presents the guest screen with a phone-style keypad
+dock drawn below it: soft keys, the d-pad, OK, digits 0–9, and `*`/`#`. The
+presented frame grows by the dock height; the core reports the geometry
+change so RetroArch resizes instead of stretching the old viewport.
+
+The pointer works in one of two ways depending on where it is pressed:
+
+- On the guest screen it stays guest pen input.
+- On the keypad dock it presses that key until the pointer is released or
+  dragged off the button.
+
+The option can be toggled while content is running. The Android frontend
+(RetroDroid) reads the option through `self_drawn_controls_option` and hides
+its own overlay while the core's keypad is enabled, so the two controls do
+not stack.
 
 ## Guest files
 

@@ -44,6 +44,20 @@ another panel. The default is 240×320.
 Press and drag with the left mouse button to send pen events in guest
 screen coordinates.
 
+### Virtual keypad
+
+`--virtual-keypad` draws a phone-style keypad dock below the guest screen:
+
+```bash
+vxpemu path/to/app.vxp --virtual-keypad
+```
+
+The dock holds the soft keys, d-pad, OK, digits 0–9, and `*`/`#`. Click or
+drag on it with the left mouse button; the pressed key stays held until the
+pointer is released or dragged off the button. Pressing above the dock still
+sends pen events to the guest screen. The window grows by the dock height,
+and `--screenshot` captures the screen and dock together.
+
 ## Package inspection
 
 ```bash
