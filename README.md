@@ -59,8 +59,8 @@ VxpEmu uses the `vxpemu` command, crates and libretro core identifiers.
 - **Event loop** — CREATE and PAINT at startup, with keypad transitions
   and periodic guest timers during execution
 - **Rendering** — RGB565 layer composition, transparent and tiled image
-  blits, right-angle canvas rotation, legacy resource-ID drawing, and
-  headless PNG capture of the presented frame
+  blits, right-angle canvas rotation, VRE text clipping and resource-ID
+  drawing, and headless PNG capture of the presented frame
 - **Feature-phone screen model** — 240×320 by default, with both frontends
   reading resolution hints such as `480x800` from the package path
 - **Package resources** — lookup of images, strings, and other assets in

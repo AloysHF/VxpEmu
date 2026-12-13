@@ -469,6 +469,14 @@ fn glyph_advance(ch: char) -> u16 {
         .unwrap_or(GLYPH_HEIGHT / 2)
 }
 
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
+struct TextClip {
+    left: i32,
+    top: i32,
+    right: i32,
+    bottom: i32,
+}
+
 /// Visit every inked pixel of `text` laid out at `(x, y)` on a canvas of
 /// `width` x `height`.
 ///
@@ -476,13 +484,23 @@ fn glyph_advance(ch: char) -> u16 {
 /// canvas the firmware exposes: a layer the machine owns, and a guest buffer
 /// the title holds a pointer to.
 fn for_each_text_pixel(
-    width: u16,
-    height: u16,
+    (width, height): (u16, u16),
+    clip: Option<TextClip>,
     text: &str,
     x: i32,
     y: i32,
     mut put: impl FnMut(u16, u16),
 ) {
+    let (width, height) = (i32::from(width), i32::from(height));
+    let (left, top, right, bottom) = match clip {
+        Some(clip) => (
+            clip.left.max(0),
+            clip.top.max(0),
+            clip.right.min(width),
+            clip.bottom.min(height),
+        ),
+        None => (0, 0, width, height),
+    };
     let mut cx = x;
     for ch in text.chars() {
         // Control characters carry no ink. The bundled font draws the
@@ -498,7 +516,7 @@ fn for_each_text_pixel(
         let gw = glyph.get_width() as i32;
         // A negative x is a string sliding in from the left edge; stop only
         // once the layout has left the canvas on the right.
-        if cx >= i32::from(width) {
+        if cx >= right {
             break;
         }
         for row in 0..GLYPH_HEIGHT {
@@ -506,7 +524,7 @@ fn for_each_text_pixel(
                 if glyph.get_pixel(col as usize, row as usize) {
                     let px = cx + col;
                     let py = y + i32::from(row);
-                    if px >= 0 && py >= 0 && px < i32::from(width) && py < i32::from(height) {
+                    if px >= left && py >= top && px < right && py < bottom {
                         put(px as u16, py as u16);
                     }
                 }
@@ -514,23 +532,6 @@ fn for_each_text_pixel(
         }
         cx += gw;
     }
-}
-
-fn draw_text_on(
-    buffer: &mut [u16],
-    width: u16,
-    height: u16,
-    text: &str,
-    x: i32,
-    y: i32,
-    color: u16,
-) {
-    for_each_text_pixel(width, height, text, x, y, |px, py| {
-        let idx = usize::from(py) * usize::from(width) + usize::from(px);
-        if let Some(slot) = buffer.get_mut(idx) {
-            *slot = color;
-        }
-    });
 }
 
 /// One queued guest event.
@@ -720,6 +721,8 @@ pub struct VxpMachine {
     pub boot_info: BootInfo,
     file_selection: Option<FileSelection>,
     offline_https: Option<OfflineHttps>,
+    /// Guest text bounds set independently of the graphics primitive clip.
+    text_clip: Option<TextClip>,
 }
 
 /// A graphics layer: position, size, and an RGB565 pixel buffer.
@@ -1097,6 +1100,7 @@ impl VxpMachine {
             boot_info,
             file_selection: None,
             offline_https: None,
+            text_clip: None,
         })
     }
 
@@ -2501,25 +2505,25 @@ impl VxpMachine {
             }
             let (width, height) = (self.screen.width(), self.screen.height());
             let stride = u32::from(width) * 2;
-            for_each_text_pixel(width, height, text, x, y, |px, py| {
+            for_each_text_pixel((width, height), self.text_clip, text, x, y, |px, py| {
                 let addr = buffer + u32::from(py) * stride + u32::from(px) * 2;
                 let _ = self.memory.write16(addr, color);
             });
             return;
         };
         let layer = &mut self.layers[index];
-        draw_text_on(&mut layer.buffer, layer.w, layer.h, text, x, y, color);
         // A canvas the guest also writes into is composited from guest RAM, so
-        // the host copy above would be dropped. Mirror the same pixels into
-        // it to keep the two in step.
-        if !layer.guest_buf_used || layer.guest_buf == 0 {
-            return;
-        }
-        let (ptr, width, height) = (layer.guest_buf, layer.w, layer.h);
-        let stride = u32::from(width) * 2;
-        for_each_text_pixel(width, height, text, x, y, |px, py| {
-            let addr = ptr + u32::from(py) * stride + u32::from(px) * 2;
-            let _ = self.memory.write16(addr, color);
+        // mirror the same text pixels there before the next flush.
+        let guest_buffer =
+            (layer.guest_buf_used && layer.guest_buf != 0).then_some(layer.guest_buf);
+        for_each_text_pixel((layer.w, layer.h), self.text_clip, text, x, y, |px, py| {
+            let index = usize::from(py) * usize::from(layer.w) + usize::from(px);
+            if let Some(slot) = layer.buffer.get_mut(index) {
+                *slot = color;
+            }
+            if let Some(ptr) = guest_buffer {
+                let _ = self.memory.write16(ptr + index as u32 * 2, color);
+            }
         });
     }
 
@@ -3649,6 +3653,16 @@ impl VxpMachine {
                 self.cpu.set_pc(self.cpu.regs[14]);
                 return ApiDispatch::Continue;
             }
+            // vm_graph_clean(buf, color) clears the entire target canvas.
+            "vm_graph_clean" => {
+                if let Some((ptr, width, height)) = self.surface_extent(call.r0) {
+                    let buffer = if ptr == 0 { call.r0 } else { ptr };
+                    self.guest_rect(buffer, 0, 0, width, height, call.r1 as u16, true, 0);
+                }
+                self.cpu.regs[0] = 0;
+                self.cpu.set_pc(self.cpu.regs[14]);
+                return ApiDispatch::Continue;
+            }
             "vm_graph_get_screen_width" => {
                 self.cpu.regs[0] = u32::from(self.screen.width());
                 self.cpu.set_pc(self.cpu.regs[14]);
@@ -3681,6 +3695,24 @@ impl VxpMachine {
                 self.cpu.set_pc(self.cpu.regs[14]);
                 return ApiDispatch::Continue;
             }
+            // The VRE text clip uses signed edges with exclusive right and bottom.
+            "vm_graphic_set_text_clip" => {
+                self.text_clip = Some(TextClip {
+                    left: call.r0 as i32,
+                    top: call.r1 as i32,
+                    right: call.r2 as i32,
+                    bottom: call.r3 as i32,
+                });
+                self.cpu.regs[0] = 0;
+                self.cpu.set_pc(self.cpu.regs[14]);
+                return ApiDispatch::Continue;
+            }
+            "vm_graphic_reset_text_clip" => {
+                self.text_clip = None;
+                self.cpu.regs[0] = 0;
+                self.cpu.set_pc(self.cpu.regs[14]);
+                return ApiDispatch::Continue;
+            }
             // vm_graph_drawtext(VMINT x, VMINT y, VMWSTR s, VMINT len,
             // VMINT color): the colour is the fifth argument, so it arrives
             // on the stack.
@@ -3688,17 +3720,13 @@ impl VxpMachine {
                 let text = self.read_guest_ucs2_path(call.r2, call.r3.min(1024) as usize);
                 let color = self.stack_word(0).unwrap_or(u32::from(self.global_color)) as u16;
                 self.ensure_primary_canvas();
-                if let Some(layer) = self.layers.get_mut(self.active_layer) {
-                    draw_text_on(
-                        &mut layer.buffer,
-                        layer.w,
-                        layer.h,
-                        &text,
-                        call.r0 as i16 as i32,
-                        call.r1 as i16 as i32,
-                        color,
-                    );
-                }
+                self.draw_text_at(
+                    self.active_layer as u32,
+                    &text,
+                    call.r0 as i16 as i32,
+                    call.r1 as i16 as i32,
+                    color,
+                );
                 self.cpu.regs[0] = 0;
                 self.cpu.set_pc(self.cpu.regs[14]);
                 return ApiDispatch::Continue;
@@ -3722,8 +3750,8 @@ impl VxpMachine {
             // vm_graphic_get_character_height() -> glyph cell height. The
             // embedded unifont draws on a 16-pixel grid, which is what
             // get_string_height reports as well.
-            "vm_graphic_get_character_height" => {
-                self.cpu.regs[0] = 16;
+            "vm_graphic_get_character_height" | "vm_graph_get_character_height" => {
+                self.cpu.regs[0] = u32::from(GLYPH_HEIGHT);
                 self.cpu.set_pc(self.cpu.regs[14]);
                 return ApiDispatch::Continue;
             }
@@ -4257,7 +4285,6 @@ impl VxpMachine {
             | "vm_mul_lang_init"
             | "vm_init_window_system"
             | "vm_graph_initialize"
-            | "vm_graph_clean"
             | "vm_graph_release_surface" => {
                 self.cpu.regs[0] = 0;
                 self.cpu.set_pc(self.cpu.regs[14]);
@@ -4456,6 +4483,24 @@ impl VxpMachine {
                         height: layer.h,
                     };
                     canvas.gradient(x, y, w, h, from, to, vertical);
+                }
+                self.cpu.regs[0] = 0;
+                self.cpu.set_pc(self.cpu.regs[14]);
+                return ApiDispatch::Continue;
+            }
+            // vm_graph_fillrect(buf, x, y, w, h, border_color, fill_color).
+            // vm_graph_rect takes the same arguments through border_color.
+            "vm_graph_fillrect" | "vm_graph_rect" => {
+                let (x, y) = (call.r1 as i16 as i32, call.r2 as i16 as i32);
+                let (w, h) = (
+                    call.r3 as i16 as i32,
+                    self.stack_word(0).unwrap_or(0) as i16 as i32,
+                );
+                let border = self.stack_word(1).unwrap_or(0) as u16;
+                self.guest_rect(call.r0, x, y, w, h, border, false, 0);
+                if name == "vm_graph_fillrect" {
+                    let fill = self.stack_word(2).unwrap_or(0) as u16;
+                    self.guest_rect(call.r0, x + 1, y + 1, w - 2, h - 2, fill, true, 0);
                 }
                 self.cpu.regs[0] = 0;
                 self.cpu.set_pc(self.cpu.regs[14]);
@@ -6450,6 +6495,97 @@ mod tests {
         assert!(
             matches!(machine.dispatch_api(call), ApiDispatch::Continue),
             "{name} did not continue"
+        );
+    }
+
+    #[test]
+    fn legacy_text_clip_limits_presented_glyphs_and_can_be_reset() {
+        let mut machine = test_machine();
+        call(&mut machine, "vm_malloc", 6, 0, 0, 0);
+        let text = machine.cpu.regs[0];
+        machine.write_guest_ucs2(text, "AA", 3);
+        let stack = machine.cpu.regs[13] - 4;
+        machine.cpu.regs[13] = stack;
+        machine.memory.write32(stack, 0xffff).unwrap();
+        call(&mut machine, "vm_graph_get_buffer", 0, 0, 0, 0);
+
+        call(&mut machine, "vm_graphic_set_text_clip", 5, 5, 11, 9);
+        let mut snapshot = vec![0; crate::save_state::SERIALIZED_SIZE];
+        crate::save_state::encode_machine(&machine, &mut snapshot).unwrap();
+        let crc = crate::save_state::content_crc32(&machine);
+        let mut machine = crate::save_state::decode_machine(&snapshot, crc).unwrap();
+        call(&mut machine, "vm_graph_drawtext", 0, 0, text, 2);
+        call(&mut machine, "vm_graph_flush_buffer", 0, 0, 0, 0);
+        let clipped = machine.screen().pixels().to_vec();
+
+        call(&mut machine, "vm_graphic_reset_text_clip", 0, 0, 0, 0);
+        call(&mut machine, "vm_graph_drawtext", 0, 0, text, 2);
+        call(&mut machine, "vm_graph_flush_buffer", 0, 0, 0, 0);
+        let width = usize::from(machine.screen().width());
+        let full = machine.screen().pixels();
+        assert!(clipped.iter().any(|&pixel| pixel != 0));
+        assert_ne!(clipped, full);
+        for (index, (&clipped, &full)) in clipped.iter().zip(full).enumerate() {
+            let x = index % width;
+            let y = index / width;
+            let inside = (5..11).contains(&x) && (5..9).contains(&y);
+            assert_eq!(clipped, if inside { full } else { 0 }, "pixel ({x}, {y})");
+        }
+    }
+
+    #[test]
+    fn legacy_character_height_matches_glyph_height() {
+        let mut machine = test_machine();
+        call(&mut machine, "vm_graph_get_character_height", 0, 0, 0, 0);
+        assert_eq!(machine.cpu.regs[0], u32::from(GLYPH_HEIGHT));
+    }
+
+    #[test]
+    fn legacy_clean_replaces_the_previous_frame_with_the_requested_color() {
+        let mut machine = test_machine();
+        call(&mut machine, "vm_graph_get_buffer", 0, 0, 0, 0);
+        let canvas = machine.cpu.regs[0];
+        machine.memory.write16(canvas, 0xffff).unwrap();
+        call(&mut machine, "vm_graph_flush_buffer", 0, 0, 0, 0);
+        assert_eq!(machine.screen().pixels()[0], 0xffff);
+
+        call(&mut machine, "vm_graph_clean", canvas, 0x3310, 0, 0);
+        call(&mut machine, "vm_graph_flush_buffer", 0, 0, 0, 0);
+        assert!(machine
+            .screen()
+            .pixels()
+            .iter()
+            .all(|&pixel| pixel == 0x3310));
+    }
+
+    #[test]
+    fn legacy_rectangles_present_borders_and_optional_fill() {
+        let mut machine = test_machine();
+        call(&mut machine, "vm_graph_get_buffer", 0, 0, 0, 0);
+        let canvas = machine.cpu.regs[0];
+        let stack = machine.cpu.regs[13] - 12;
+        machine.cpu.regs[13] = stack;
+        machine.memory.write32(stack, 4).unwrap();
+        machine.memory.write32(stack + 4, 0xf800).unwrap();
+        machine.memory.write32(stack + 8, 0x07e0).unwrap();
+
+        call(&mut machine, "vm_graph_fillrect", canvas, u32::MAX, 1, 4);
+        call(&mut machine, "vm_graph_rect", canvas, 5, 1, 3);
+        call(&mut machine, "vm_graph_flush_buffer", 0, 0, 0, 0);
+        let screen = machine.screen();
+        let width = usize::from(screen.width());
+        assert_eq!(
+            &screen.pixels()[width..width + 4],
+            &[0xf800, 0xf800, 0xf800, 0]
+        );
+        assert_eq!(
+            &screen.pixels()[2 * width..2 * width + 4],
+            &[0x07e0, 0x07e0, 0xf800, 0]
+        );
+        assert_eq!(&screen.pixels()[width + 5..width + 8], &[0xf800; 3]);
+        assert_eq!(
+            &screen.pixels()[2 * width + 5..2 * width + 8],
+            &[0xf800, 0, 0xf800]
         );
     }
 

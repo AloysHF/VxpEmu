@@ -21,6 +21,9 @@ vxpemu Blocks1231qv.axf --screenshot blocks.png --screenshot-frames 220 \
 
 vxpemu MTK直升机_176220.vxp --screenshot helicopter.png --screenshot-frames 241 \
   --press 75:ok,100:ok,135:ok
+
+vxpemu wpzj0224qv800.axf --screenshot battle.png --screenshot-frames 480 \
+  --press 90:ok,150:ok,210:ok,300:ok
 ```
 
 For the blocks control run, keep `20:lsk,40:ok,100:ok` and omit the
@@ -28,6 +31,10 @@ right presses. For the helicopter control run, omit `--press`. Use
 `--headless --frames N` with the same schedule to check the guest halt
 status. In libretro, use A or B to send OK, Y for the left soft key, and
 the D-pad for the directions.
+
+For 王牌战机, the OK presses advance through the introduction, aircraft
+selection, and controls prompt into the battle. The gallery shows the title
+screen from the idle run.
 
 The fishing and racing recipes enter playfields while their idle runs
 show title screens. Run the following to reproduce the fishing capture.
@@ -127,7 +134,7 @@ rendering check.
 | 25 | <code>tqyb0225qv.axf</code> | <img src="images/tqyb0225qv.png" width="120" alt="tqyb0225qv"> | Captured | 200 frames, idle | 240×320, 203 colors, 76800 nonzero pixels |
 | 26 | <code>train1204qv【列车时刻查询】.axf</code> | <img src="images/train1204qv%E3%80%90%E5%88%97%E8%BD%A6%E6%97%B6%E5%88%BB%E6%9F%A5%E8%AF%A2%E3%80%91.png" width="120" alt="train1204qv【列车时刻查询】"> | Captured | 200 frames, idle | 240×320, 275 colors, 61262 nonzero pixels |
 | 27 | <code>trave103qv.axf</code> | <img src="images/trave103qv.png" width="120" alt="trave103qv"> | Captured | 200 frames, idle | 240×320, 1150 colors, 29919 nonzero pixels |
-| 28 | <code>wpzj0224qv800.axf</code> | <img src="images/wpzj0224qv800.png" width="120" alt="wpzj0224qv800"> | Captured | 200 frames, idle | 240×320, 83 colors, 75350 nonzero pixels |
+| 28 | 王牌战机 (<code>wpzj0224qv800.axf</code>, VRE) | <img src="images/wpzj0224qv800.png" width="120" alt="wpzj0224qv800"> | Boots | 200 frames, idle | Title screen at 240×320, 83 colors, 75350 nonzero pixels<br>Scripted OK presses reach the battle at frame 480 |
 | 29 | <code>xgmj1008qv【性感麻将】.axf</code> | <img src="images/xgmj1008qv%E3%80%90%E6%80%A7%E6%84%9F%E9%BA%BB%E5%B0%86%E3%80%91.png" width="120" alt="xgmj1008qv【性感麻将】"> | Captured | 200 frames, idle | 240×320, 269 colors, 75830 nonzero pixels |
 
 ### VXP captures

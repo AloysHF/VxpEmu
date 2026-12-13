@@ -68,8 +68,13 @@ Screen / Keypad / Vfs state   → frontends present one frame per tick
   releases merged layers from the top of the layer stack.
   Image draws and direct pixel access share the same RGB565 backing store
   on guest-owned layers. Legacy apps can draw through an implicit primary
-  canvas before they create a screen layer. A resource-ID blit calls the
-  guest's registered provider for the encoded bitmap. Direct-draw tiling
+  canvas before they create a screen layer. The VRE text clip uses signed
+  screen edges with exclusive right and bottom bounds. Resetting it
+  restores the full text drawing area. Legacy text and rectangle calls write
+  through to borrowed layer buffers. Canvas clears fill the target with the
+  supplied RGB565 color. Filled rectangles support separate border and
+  interior colors. A resource-ID blit calls the guest's registered provider
+  for the encoded bitmap. Direct-draw tiling
   reuses the regular canvas blitter. Canvas rotation and mirroring
   preserve color-key transparency. Extended blits read
   opacity after the frame index. Releasing a detached canvas returns its
