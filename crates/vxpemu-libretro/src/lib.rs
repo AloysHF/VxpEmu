@@ -1,8 +1,8 @@
 //! Libretro core for the VxpEmu VRE/MRE emulator.
 //!
 //! Presents the RGB565 phone screen. RetroPad buttons drive the guest
-//! keypad; touchscreen/pointer mapping lands with the interactive
-//! interpreter work.
+//! keypad; the pointer device either touches the guest screen or presses an
+//! optional on-screen keypad dock, selected by a core option.
 
 #[cfg(feature = "libnx")]
 mod newlib;
@@ -17,9 +17,11 @@ compile_error!("the libnx feature is only for the Switch build (aarch64-unknown-
 
 use std::ffi::{c_char, c_void, CStr};
 use std::path::PathBuf;
+use std::ptr;
 use std::sync::Mutex;
 
 use vxpemu_core::emulator::FRAME_RATE;
+use vxpemu_core::virtual_keypad::{self, KeypadHold, Layout};
 use vxpemu_core::{ScreenSize, VxpKey, VxpMachine};
 
 /// Libretro API version this core implements.
@@ -40,10 +42,41 @@ type InputStateCallback = unsafe extern "C" fn(port: u32, device: u32, index: u3
 mod cmd {
     pub const SET_PERFORMANCE_LEVEL: u32 = 3;
     pub const SET_PIXEL_FORMAT: u32 = 10;
+    pub const SET_INPUT_DESCRIPTORS: u32 = 11;
+    pub const GET_VARIABLE: u32 = 15;
+    pub const SET_VARIABLES: u32 = 16;
+    pub const GET_VARIABLE_UPDATE: u32 = 17;
     pub const GET_SAVE_DIRECTORY: u32 = 31;
+    pub const SET_GEOMETRY: u32 = 37;
 }
 
 const PIXEL_FORMAT_RGB565: u32 = 2;
+
+/// `struct retro_variable`, laid out per the libretro ABI.
+#[repr(C)]
+struct Variable {
+    key: *const c_char,
+    value: *const c_char,
+}
+
+/// `struct retro_input_descriptor`, laid out per the libretro ABI.
+#[repr(C)]
+struct InputDescriptor {
+    port: u32,
+    device: u32,
+    index: u32,
+    id: u32,
+    description: *const c_char,
+}
+
+/// Core option selecting the on-screen keypad dock.
+const OPTION_VIRTUAL_KEYPAD: &CStr = c"vxpemu_virtual_keypad";
+
+/// Resolved core option values.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct CoreOptions {
+    virtual_keypad: bool,
+}
 
 /// RetroPad device ids used for the keypad map.
 mod pad {
@@ -58,6 +91,10 @@ mod pad {
     pub const A: u32 = 8;
     pub const X: u32 = 9;
     pub const DEVICE_JOYPAD: u32 = 1;
+    pub const DEVICE_POINTER: u32 = 6;
+    pub const POINTER_X: u32 = 0;
+    pub const POINTER_Y: u32 = 1;
+    pub const POINTER_PRESSED: u32 = 2;
 }
 
 /// struct retro_system_info, laid out per the libretro ABI.
@@ -124,6 +161,15 @@ struct Core {
     content: Vec<u8>,
     content_path: Option<PathBuf>,
     save_dir: Option<PathBuf>,
+    /// Current frontend core option selection.
+    options: CoreOptions,
+    /// Pointer-held keypad button, merged into the RetroPad input each frame.
+    keypad: KeypadHold,
+    /// Presented canvas, reused so the pointer handed to the frontend stays
+    /// valid after `retro_run` returns.
+    canvas: Vec<u16>,
+    /// Last geometry reported through `SET_GEOMETRY`.
+    presented_size: (u32, u32),
 }
 
 impl Core {
@@ -134,6 +180,12 @@ impl Core {
             content: Vec::new(),
             content_path: None,
             save_dir: None,
+            options: CoreOptions {
+                virtual_keypad: false,
+            },
+            keypad: KeypadHold::new(),
+            canvas: Vec::new(),
+            presented_size: (0, 0),
         }
     }
 
@@ -162,6 +214,249 @@ static CORE: Mutex<Core> = Mutex::new(Core::new());
 
 const LIBRARY_VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "\0");
 
+/// Register the core's configurable options with the frontend.
+///
+/// Uses the legacy `RETRO_ENVIRONMENT_SET_VARIABLES` interface, which every
+/// libretro frontend supports. Each value string is "Description; " plus a
+/// pipe-separated list of choices whose first entry is the default.
+fn set_core_options(environment: Option<EnvironmentCallback>) {
+    let Some(environment) = environment else {
+        return;
+    };
+    let variables = core_option_variables();
+    // The frontend copies the data during the call, so a stack array is fine.
+    unsafe {
+        environment(
+            cmd::SET_VARIABLES,
+            variables.as_ptr() as *const _ as *mut c_void,
+        );
+    }
+}
+
+/// The option list advertised to the frontend, terminated by a null entry.
+fn core_option_variables() -> [Variable; 2] {
+    [
+        Variable {
+            key: OPTION_VIRTUAL_KEYPAD.as_ptr(),
+            value: c"Virtual Phone Keypad; disabled|enabled".as_ptr(),
+        },
+        // Terminator.
+        Variable {
+            key: ptr::null(),
+            value: ptr::null(),
+        },
+    ]
+}
+
+/// Read a single core option value from the frontend by key.
+fn get_core_option(environment: Option<EnvironmentCallback>, key: &CStr) -> Option<String> {
+    let environment = environment?;
+    let mut variable = Variable {
+        key: key.as_ptr(),
+        value: ptr::null(),
+    };
+    let ok = unsafe { environment(cmd::GET_VARIABLE, &mut variable as *mut _ as *mut c_void) };
+    if ok && !variable.value.is_null() {
+        unsafe {
+            CStr::from_ptr(variable.value)
+                .to_str()
+                .ok()
+                .map(str::to_owned)
+        }
+    } else {
+        None
+    }
+}
+
+/// Ask the frontend whether any core option changed since the last query.
+fn core_options_changed(environment: Option<EnvironmentCallback>) -> bool {
+    let Some(environment) = environment else {
+        return false;
+    };
+    let mut updated = false;
+    let ok = unsafe {
+        environment(
+            cmd::GET_VARIABLE_UPDATE,
+            &mut updated as *mut _ as *mut c_void,
+        )
+    };
+    ok && updated
+}
+
+/// Parse the current frontend selections, falling back to defaults for any
+/// option the frontend leaves unset or reports with an invalid value.
+fn read_core_options(mut get: impl FnMut(&CStr) -> Option<String>) -> CoreOptions {
+    let mut options = CoreOptions::default();
+    if let Some(keypad) = get(OPTION_VIRTUAL_KEYPAD) {
+        if keypad == "enabled" {
+            options.virtual_keypad = true;
+        } else if keypad == "disabled" {
+            options.virtual_keypad = false;
+        }
+    }
+    options
+}
+
+/// Height of the presented frame: the guest screen alone, or the screen plus
+/// the keypad dock when the virtual keypad is enabled.
+fn presented_height(virtual_keypad: bool, width: u32, height: u32) -> u32 {
+    if virtual_keypad {
+        Layout::canvas_height(width, height)
+    } else {
+        height
+    }
+}
+
+/// Map a RetroArch pointer coordinate (-0x7fff..0x7fff) onto a canvas axis.
+fn pointer_to_canvas(value: i16, size: u32) -> i32 {
+    let numerator = i32::from(value).saturating_add(0x7fff) as i64 * size as i64 + 0x7fff;
+    (numerator / 0xFFFF).clamp(0, size.saturating_sub(1) as i64) as i32
+}
+
+/// What a pointer sample means for the guest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PointerTarget {
+    /// Touch/pen coordinates on the guest screen.
+    Pen { x: i32, y: i32 },
+    /// A keypad dock button under the pointer.
+    Key(VxpKey),
+    /// Nothing to deliver.
+    None,
+}
+
+/// Resolve a frontend pointer sample against the presented canvas.
+///
+/// Presses on the guest screen are pen input, which titles with touch
+/// controls rely on. With the virtual keypad enabled the dock is hit in the
+/// same presented-canvas coordinates it is drawn in.
+fn pointer_target(
+    virtual_keypad: bool,
+    width: u32,
+    height: u32,
+    x: i16,
+    y: i16,
+    pressed: bool,
+) -> PointerTarget {
+    if !pressed {
+        return PointerTarget::None;
+    }
+    let canvas_x = pointer_to_canvas(x, width);
+    let canvas_y = pointer_to_canvas(y, presented_height(virtual_keypad, width, height));
+    if virtual_keypad && canvas_y >= height as i32 {
+        match Layout::new(width, height).button_at(canvas_x, canvas_y) {
+            Some(button) => PointerTarget::Key(button.key),
+            None => PointerTarget::None,
+        }
+    } else {
+        PointerTarget::Pen {
+            x: canvas_x,
+            y: canvas_y,
+        }
+    }
+}
+
+/// Whether a RetroPad button drives this guest key.
+fn key_from_joypad(key: VxpKey, held: impl Fn(u32) -> bool) -> bool {
+    match key {
+        VxpKey::Up => held(pad::UP),
+        VxpKey::Down => held(pad::DOWN),
+        VxpKey::Left => held(pad::LEFT),
+        VxpKey::Right => held(pad::RIGHT),
+        VxpKey::Ok => held(pad::A) || held(pad::B),
+        VxpKey::Rsk => held(pad::X),
+        VxpKey::Lsk => held(pad::Y),
+        VxpKey::N(5) => held(pad::START),
+        VxpKey::Star => held(pad::SELECT),
+        VxpKey::N(_) | VxpKey::Pound => false,
+    }
+}
+
+/// Write the merged RetroPad and keypad state into the machine.
+///
+/// Every key the keypad can press is written each poll, so releases
+/// propagate. `Keypad::press` ignores repeats and `release` ignores missing
+/// keys, so an unchanged state never produces duplicate guest events.
+fn update_keys(machine: &mut VxpMachine, hold: Option<VxpKey>, held: impl Fn(u32) -> bool) {
+    for key in virtual_keypad::keys() {
+        if hold == Some(key) || key_from_joypad(key, &held) {
+            machine.keypad_mut().press(key);
+        } else {
+            machine.keypad_mut().release(key);
+        }
+    }
+}
+
+/// The RetroPad/pointer descriptors advertised to the frontend.
+fn input_descriptors() -> [InputDescriptor; 12] {
+    let descriptor = |device, id, description: &'static CStr| InputDescriptor {
+        port: 0,
+        device,
+        index: 0,
+        id,
+        description: description.as_ptr(),
+    };
+    [
+        descriptor(pad::DEVICE_JOYPAD, pad::UP, c"D-pad Up"),
+        descriptor(pad::DEVICE_JOYPAD, pad::DOWN, c"D-pad Down"),
+        descriptor(pad::DEVICE_JOYPAD, pad::LEFT, c"D-pad Left"),
+        descriptor(pad::DEVICE_JOYPAD, pad::RIGHT, c"D-pad Right"),
+        descriptor(pad::DEVICE_JOYPAD, pad::A, c"OK"),
+        descriptor(pad::DEVICE_JOYPAD, pad::B, c"OK"),
+        descriptor(pad::DEVICE_JOYPAD, pad::X, c"Right Soft Key"),
+        descriptor(pad::DEVICE_JOYPAD, pad::Y, c"Left Soft Key"),
+        descriptor(pad::DEVICE_JOYPAD, pad::START, c"5"),
+        descriptor(pad::DEVICE_JOYPAD, pad::SELECT, c"*"),
+        descriptor(
+            pad::DEVICE_POINTER,
+            pad::POINTER_PRESSED,
+            c"Touch Screen / Virtual Keypad",
+        ),
+        // Terminator.
+        InputDescriptor {
+            port: 0,
+            device: 0,
+            index: 0,
+            id: 0,
+            description: ptr::null(),
+        },
+    ]
+}
+
+fn register_input_descriptors(environment: Option<EnvironmentCallback>) {
+    let Some(environment) = environment else {
+        return;
+    };
+    let descriptors = input_descriptors();
+    unsafe {
+        environment(
+            cmd::SET_INPUT_DESCRIPTORS,
+            descriptors.as_ptr() as *const _ as *mut c_void,
+        );
+    }
+}
+
+/// Report a changed presented geometry so the frontend resizes instead of
+/// stretching the previous viewport.
+fn notify_display_geometry(environment: Option<EnvironmentCallback>, width: u32, height: u32) {
+    let Some(environment) = environment else {
+        return;
+    };
+    let geometry = Geometry {
+        base_width: width,
+        base_height: height,
+        max_width: width.max(480),
+        // The keypad can be toggled at runtime, so the maximum already
+        // covers the taller dock canvas.
+        max_height: presented_height(true, width, height).max(height.max(800)),
+        aspect_ratio: width as f32 / height as f32,
+    };
+    if unsafe { environment(cmd::SET_GEOMETRY, &geometry as *const _ as *mut c_void) } {
+        log::info!("frontend accepted display geometry {width}x{height}");
+    } else {
+        log::warn!("frontend did not accept display geometry {width}x{height}");
+    }
+}
+
 /// `retro_api_version`
 #[no_mangle]
 extern "C" fn retro_api_version() -> u32 {
@@ -182,6 +477,7 @@ extern "C" fn retro_set_environment(cb: Option<EnvironmentCallback>) {
             );
         }
     }
+    set_core_options(cb);
 }
 
 /// `retro_set_video_refresh`
@@ -262,12 +558,15 @@ extern "C" fn retro_get_system_av_info(info: *mut SystemAvInfo) {
         })
         .unwrap_or((240, 320));
     let info = unsafe { &mut *info };
+    let height = presented_height(core.options.virtual_keypad, w, h);
     info.geometry = Geometry {
         base_width: w,
-        base_height: h,
+        base_height: height,
         max_width: w.max(480),
-        max_height: h.max(800),
-        aspect_ratio: w as f32 / h as f32,
+        // The keypad can be toggled at runtime, so the maximum already
+        // covers the taller dock canvas.
+        max_height: presented_height(true, w, h).max(h.max(800)),
+        aspect_ratio: w as f32 / height as f32,
     };
     info.timing = SystemTiming {
         fps: f64::from(FRAME_RATE),
@@ -280,7 +579,8 @@ extern "C" fn retro_get_system_av_info(info: *mut SystemAvInfo) {
 /// `retro_set_controller_port_device`
 #[no_mangle]
 extern "C" fn retro_set_controller_port_device(_port: u32, _device: u32) {
-    // Only the joypad is read; nothing to reconfigure.
+    // The joypad is always read and the pointer is polled every frame;
+    // nothing to reconfigure.
 }
 
 /// `retro_reset`
@@ -323,6 +623,10 @@ unsafe extern "C" fn retro_load_game(game: *const c_void) -> bool {
             return false;
         }
     }
+    register_input_descriptors(core.callbacks.environment);
+    core.options = read_core_options(|key| get_core_option(core.callbacks.environment, key));
+    core.keypad.clear();
+    core.presented_size = (0, 0);
     let path = unsafe { CStr::from_ptr(game.path) };
     let path = PathBuf::from(path.to_string_lossy().into_owned());
     let data = match std::fs::read(&path) {
@@ -358,6 +662,7 @@ extern "C" fn retro_unload_game() {
     core.emulator = None;
     core.content.clear();
     core.content_path = None;
+    core.keypad.clear();
 }
 
 /// `retro_run`
@@ -366,48 +671,86 @@ extern "C" fn retro_run() {
     // Copy the callback pointers out first: they are plain fn pointers, and
     // borrowing them through the guard would conflict with the machine
     // borrow below.
-    let (poll, input_state, video_refresh) = {
+    let (poll, input_state, video_refresh, environment) = {
         let core = CORE.lock().unwrap();
         (
             core.callbacks.input_poll,
             core.callbacks.input_state,
             core.callbacks.video_refresh,
+            core.callbacks.environment,
         )
     };
-    let mut core = CORE.lock().unwrap();
+    let mut guard = CORE.lock().unwrap();
+    let core = &mut *guard;
     if let Some(machine) = core.emulator.as_mut() {
+        if core_options_changed(environment) {
+            core.options = read_core_options(|key| get_core_option(environment, key));
+            core.keypad.clear();
+        }
         if let Some(poll) = poll {
             unsafe { poll() };
         }
-        if let Some(input_state) = input_state {
-            let held = |id| unsafe { input_state(0, pad::DEVICE_JOYPAD, 0, id) != 0 };
-            for (key, pressed) in [
-                (VxpKey::Up, held(pad::UP)),
-                (VxpKey::Down, held(pad::DOWN)),
-                (VxpKey::Left, held(pad::LEFT)),
-                (VxpKey::Right, held(pad::RIGHT)),
-                (VxpKey::Ok, held(pad::A) || held(pad::B)),
-                (VxpKey::Rsk, held(pad::X)),
-                (VxpKey::Lsk, held(pad::Y)),
-                (VxpKey::N(5), held(pad::START)),
-                (VxpKey::Star, held(pad::SELECT)),
-            ] {
-                if pressed {
-                    machine.keypad_mut().press(key);
-                } else {
-                    machine.keypad_mut().release(key);
-                }
+
+        let width = u32::from(machine.screen().width());
+        let height = u32::from(machine.screen().height());
+        let joypad =
+            |id| input_state.is_some_and(|read| unsafe { read(0, pad::DEVICE_JOYPAD, 0, id) != 0 });
+        let pointer =
+            |id| input_state.map_or(0, |read| unsafe { read(0, pad::DEVICE_POINTER, 0, id) });
+        let target = pointer_target(
+            core.options.virtual_keypad,
+            width,
+            height,
+            pointer(pad::POINTER_X),
+            pointer(pad::POINTER_Y),
+            pointer(pad::POINTER_PRESSED) != 0,
+        );
+        match target {
+            PointerTarget::Pen { x, y } => {
+                core.keypad.clear();
+                machine.pen_to(x, y);
+            }
+            PointerTarget::Key(key) => {
+                core.keypad.set(Some(key));
+                machine.pen_lift();
+            }
+            PointerTarget::None => {
+                core.keypad.clear();
+                machine.pen_lift();
             }
         }
+        update_keys(machine, core.keypad.held(), joypad);
+
         machine.run_frame();
+
+        // Toggling the keypad changes the presented frame height; tell the
+        // frontend so it resizes instead of stretching the old viewport.
+        let presented = presented_height(core.options.virtual_keypad, width, height);
+        if (width, presented) != core.presented_size {
+            notify_display_geometry(environment, width, presented);
+            core.presented_size = (width, presented);
+        }
+
         let screen = machine.screen();
+        core.canvas.clear();
+        core.canvas.extend_from_slice(screen.pixels());
+        if core.options.virtual_keypad {
+            core.canvas.resize(width as usize * presented as usize, 0);
+            virtual_keypad::draw(
+                &mut core.canvas,
+                width,
+                presented,
+                height,
+                core.keypad.held(),
+            );
+        }
         if let Some(video) = video_refresh {
             unsafe {
                 video(
-                    screen.pixels().as_ptr() as *const c_void,
-                    u32::from(screen.width()),
-                    u32::from(screen.height()),
-                    usize::from(screen.width()) * 2,
+                    core.canvas.as_ptr() as *const c_void,
+                    width,
+                    presented,
+                    width as usize * 2,
                 );
             }
         }
@@ -490,4 +833,206 @@ extern "C" fn retro_get_memory_data(_id: u32) -> *mut c_void {
 #[no_mangle]
 extern "C" fn retro_get_memory_size(_id: u32) -> usize {
     0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Build a fake option getter that answers from a key-value map.
+    fn fake_get<'a>(values: &'a [(&'a CStr, &'a str)]) -> impl FnMut(&CStr) -> Option<String> + 'a {
+        move |key| {
+            values
+                .iter()
+                .find(|(candidate, _)| *candidate == key)
+                .map(|(_, value)| value.to_string())
+        }
+    }
+
+    /// Inverse of `pointer_to_canvas`: a pointer sample that lands on `pixel`.
+    fn pointer_for(pixel: i32, size: u32) -> i16 {
+        let start = i64::from(pixel) * 0xFFFF - 0x7FFF;
+        let steps = (start + i64::from(size) - 1).div_euclid(i64::from(size));
+        (steps - 0x7FFF).clamp(i64::from(i16::MIN), i64::from(i16::MAX)) as i16
+    }
+
+    #[test]
+    fn variable_list_is_terminated_and_defaults_first() {
+        let variables = core_option_variables();
+        let first = &variables[0];
+        assert!(!first.key.is_null());
+        assert_eq!(unsafe { CStr::from_ptr(first.key) }, OPTION_VIRTUAL_KEYPAD);
+        let value = unsafe { CStr::from_ptr(first.value) }.to_str().unwrap();
+        let choices = value.split("; ").nth(1).unwrap();
+        assert_eq!(choices.split('|').next().unwrap(), "disabled");
+        assert!(variables.last().unwrap().key.is_null());
+        assert!(variables.last().unwrap().value.is_null());
+    }
+
+    #[test]
+    fn unset_options_fall_back_to_defaults() {
+        assert_eq!(read_core_options(fake_get(&[])), CoreOptions::default());
+    }
+
+    #[test]
+    fn frontend_values_override_defaults() {
+        assert_eq!(
+            read_core_options(fake_get(&[(OPTION_VIRTUAL_KEYPAD, "enabled")])),
+            CoreOptions {
+                virtual_keypad: true,
+            }
+        );
+        assert_eq!(
+            read_core_options(fake_get(&[(OPTION_VIRTUAL_KEYPAD, "disabled")])),
+            CoreOptions::default()
+        );
+        assert_eq!(
+            read_core_options(fake_get(&[(OPTION_VIRTUAL_KEYPAD, "sometimes")])),
+            CoreOptions::default()
+        );
+    }
+
+    #[test]
+    fn presented_height_adds_the_dock_only_when_enabled() {
+        assert_eq!(presented_height(false, 240, 320), 320);
+        let enabled = presented_height(true, 240, 320);
+        assert!(enabled > 320);
+        assert_eq!(enabled, Layout::canvas_height(240, 320));
+    }
+
+    #[test]
+    fn pointer_maps_onto_the_presented_canvas() {
+        assert_eq!(pointer_to_canvas(i16::MIN, 240), 0);
+        assert_eq!(pointer_to_canvas(i16::MAX, 240), 239);
+        assert_eq!(pointer_to_canvas(0, 240), 120);
+    }
+
+    #[test]
+    fn pointer_on_the_guest_screen_is_pen_input() {
+        let target = pointer_target(
+            false,
+            240,
+            320,
+            pointer_for(120, 240),
+            pointer_for(160, 320),
+            true,
+        );
+        match target {
+            PointerTarget::Pen { x, y } => {
+                assert_eq!(x, 120);
+                assert_eq!(y, 160);
+            }
+            other => panic!("expected pen input, got {other:?}"),
+        }
+
+        // Enabling the keypad keeps screen presses as pen input.
+        let canvas = presented_height(true, 240, 320);
+        let target = pointer_target(
+            true,
+            240,
+            320,
+            pointer_for(120, 240),
+            pointer_for(160, canvas),
+            true,
+        );
+        assert!(matches!(target, PointerTarget::Pen { x: 120, y: 160 }));
+    }
+
+    #[test]
+    fn pointer_on_the_dock_presses_its_button() {
+        let layout = Layout::new(240, 320);
+        let canvas = presented_height(true, 240, 320);
+        for (row, row_buttons) in virtual_keypad::BUTTONS.iter().enumerate() {
+            for (column, button) in row_buttons.iter().enumerate() {
+                let Some(button) = button else {
+                    continue;
+                };
+                let rect = layout.button_rect(row, column).unwrap();
+                let target = pointer_target(
+                    true,
+                    240,
+                    320,
+                    pointer_for(rect.x + rect.width / 2, 240),
+                    pointer_for(rect.y + rect.height / 2, canvas),
+                    true,
+                );
+                assert_eq!(
+                    target,
+                    PointerTarget::Key(button.key),
+                    "row {row} column {column}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn released_pointer_and_dock_gaps_are_no_ops() {
+        let dock_x = pointer_for(120, 240);
+        let dock_height = presented_height(true, 240, 320);
+        let dock_y = pointer_for(dock_height as i32 - 10, dock_height);
+        assert_eq!(
+            pointer_target(true, 240, 320, dock_x, dock_y, false),
+            PointerTarget::None
+        );
+
+        let layout = Layout::new(240, 320);
+        let canvas = presented_height(true, 240, 320);
+        let cell = layout.button_rect(2, 0).unwrap();
+        assert_eq!(
+            pointer_target(
+                true,
+                240,
+                320,
+                pointer_for(cell.x + cell.width / 2, 240),
+                pointer_for(cell.y + cell.height / 2, canvas),
+                true,
+            ),
+            PointerTarget::None
+        );
+    }
+
+    #[test]
+    fn descriptor_list_is_terminated_and_covers_the_mapping() {
+        let descriptors = input_descriptors();
+        let terminator = descriptors.last().unwrap();
+        assert!(terminator.description.is_null());
+
+        let joypad: Vec<u32> = descriptors
+            .iter()
+            .filter(|descriptor| {
+                !descriptor.description.is_null() && descriptor.device == pad::DEVICE_JOYPAD
+            })
+            .map(|descriptor| descriptor.id)
+            .collect();
+        for id in [
+            pad::UP,
+            pad::DOWN,
+            pad::LEFT,
+            pad::RIGHT,
+            pad::A,
+            pad::B,
+            pad::X,
+            pad::Y,
+            pad::START,
+            pad::SELECT,
+        ] {
+            assert!(joypad.contains(&id), "missing joypad descriptor {id}");
+        }
+        assert!(descriptors.iter().any(|descriptor| {
+            descriptor.device == pad::DEVICE_POINTER && descriptor.id == pad::POINTER_PRESSED
+        }));
+    }
+
+    #[test]
+    fn joypad_mapping_matches_the_advertised_controls() {
+        let all = |_id| true;
+        assert!(key_from_joypad(VxpKey::Up, all));
+        assert!(key_from_joypad(VxpKey::Ok, |id| id == pad::B));
+        assert!(key_from_joypad(VxpKey::Lsk, |id| id == pad::Y));
+        assert!(key_from_joypad(VxpKey::Rsk, |id| id == pad::X));
+        assert!(key_from_joypad(VxpKey::N(5), |id| id == pad::START));
+        assert!(key_from_joypad(VxpKey::Star, |id| id == pad::SELECT));
+        assert!(!key_from_joypad(VxpKey::Pound, all));
+        assert!(!key_from_joypad(VxpKey::N(3), all));
+    }
 }

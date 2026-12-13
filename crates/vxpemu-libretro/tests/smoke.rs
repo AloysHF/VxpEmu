@@ -7,7 +7,7 @@ use std::ffi::{c_char, c_void, CStr, CString};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::ptr;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Mutex;
 
 #[repr(C)]
@@ -76,14 +76,67 @@ struct Frame {
 static BUTTON: AtomicU32 = AtomicU32::new(NO_BUTTON);
 static FORMATS: Mutex<Vec<u32>> = Mutex::new(Vec::new());
 static FRAMES: Mutex<Vec<Frame>> = Mutex::new(Vec::new());
+static KEYPAD_ENABLED: AtomicBool = AtomicBool::new(false);
+/// Pointer sample as (x, y, pressed), in libretro's -0x7fff..0x7fff range.
+static POINTER: Mutex<Option<(i16, i16, bool)>> = Mutex::new(None);
+static GEOMETRIES: Mutex<Vec<(u32, u32)>> = Mutex::new(Vec::new());
+
+#[repr(C)]
+struct Variable {
+    key: *const c_char,
+    value: *const c_char,
+}
+
+#[repr(C)]
+struct ReportedGeometry {
+    base_width: u32,
+    base_height: u32,
+    _max_width: u32,
+    _max_height: u32,
+    _aspect_ratio: f32,
+}
 
 unsafe extern "C" fn environment(command: u32, data: *mut c_void) -> bool {
-    if command != 10 || data.is_null() {
-        return false;
+    match command {
+        10 => {
+            if data.is_null() {
+                return false;
+            }
+            let format = unsafe { *data.cast::<u32>() };
+            FORMATS.lock().unwrap().push(format);
+            format == 2 // RETRO_PIXEL_FORMAT_RGB565
+        }
+        15 => {
+            // RETRO_ENVIRONMENT_GET_VARIABLE: answer the keypad option only.
+            if data.is_null() {
+                return false;
+            }
+            let variable = unsafe { &mut *data.cast::<Variable>() };
+            if variable.key.is_null() {
+                return false;
+            }
+            let key = unsafe { CStr::from_ptr(variable.key) };
+            if key == c"vxpemu_virtual_keypad" && KEYPAD_ENABLED.load(Ordering::Relaxed) {
+                variable.value = c"enabled".as_ptr();
+                true
+            } else {
+                false
+            }
+        }
+        37 => {
+            // RETRO_ENVIRONMENT_SET_GEOMETRY.
+            if !data.is_null() {
+                let geometry = unsafe { &*data.cast::<ReportedGeometry>() };
+                GEOMETRIES
+                    .lock()
+                    .unwrap()
+                    .push((geometry.base_width, geometry.base_height));
+            }
+            true
+        }
+        11 | 16 => true,
+        _ => false,
     }
-    let format = unsafe { *data.cast::<u32>() };
-    FORMATS.lock().unwrap().push(format);
-    format == 2 // RETRO_PIXEL_FORMAT_RGB565
 }
 
 unsafe extern "C" fn video(data: *const c_void, width: u32, height: u32, pitch: usize) {
@@ -97,8 +150,24 @@ unsafe extern "C" fn video(data: *const c_void, width: u32, height: u32, pitch: 
     });
 }
 
-extern "C" fn input(port: u32, device: u32, index: u32, button: u32) -> i16 {
-    i16::from((port, device, index, button) == (0, 1, 0, BUTTON.load(Ordering::Relaxed)))
+extern "C" fn input(port: u32, device: u32, index: u32, id: u32) -> i16 {
+    if (port, device, index) == (0, 6, 0) {
+        let pointer = POINTER.lock().unwrap();
+        return match (pointer.as_ref(), id) {
+            (Some((x, _, _)), 0) => *x,
+            (Some((_, y, _)), 1) => *y,
+            (Some((_, _, down)), 2) => i16::from(*down),
+            _ => 0,
+        };
+    }
+    i16::from((port, device, index, id) == (0, 1, 0, BUTTON.load(Ordering::Relaxed)))
+}
+
+/// Inverse of the core's pointer mapping: a sample landing on `pixel`.
+fn pointer_for(pixel: i32, size: u32) -> i16 {
+    let start = i64::from(pixel) * 0xFFFF - 0x7FFF;
+    let steps = (start + i64::from(size) - 1).div_euclid(i64::from(size));
+    (steps - 0x7FFF).clamp(i64::from(i16::MIN), i64::from(i16::MAX)) as i16
 }
 
 /// Build an ELF32 guest that paints one red pixel when OK is pressed.
@@ -228,7 +297,77 @@ fn libretro_loads_packages_and_presents_retropad_input() {
                 "RGB565 output for .{extension} with RetroPad button {button}",
             );
         }
+
+        // Virtual keypad phase: the option grows the presented frame by the
+        // dock, and a pointer press on the OK chip drives the guest OK key.
+        let layout = vxpemu_core::virtual_keypad::Layout::new(240, 320);
+        let canvas_height = vxpemu_core::virtual_keypad::Layout::canvas_height(240, 320);
+        KEYPAD_ENABLED.store(true, Ordering::Relaxed);
+        let path =
+            std::env::temp_dir().join(format!("vxpemu-libretro-keypad-{}.vxp", std::process::id()));
+        let c_path = CString::new(path.to_str().unwrap()).unwrap();
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .unwrap();
+        let result = file.write_all(&package);
+        drop(file);
+        let game = GameInfo {
+            path: c_path.as_ptr(),
+            data: ptr::null(),
+            size: 0,
+            meta: ptr::null(),
+        };
+        let loaded = result.is_ok() && retro_load_game(&game);
+        fs::remove_file(path).unwrap();
+        result.unwrap();
+        assert!(loaded, "load package with the keypad option enabled");
+
+        let mut av = SystemAvInfo::default();
+        retro_get_system_av_info(&mut av);
+        assert_eq!(
+            (av.geometry.width, av.geometry.height),
+            (240, canvas_height)
+        );
+        assert!(av.geometry.max_height >= canvas_height);
+
+        FRAMES.lock().unwrap().clear();
+        GEOMETRIES.lock().unwrap().clear();
+        BUTTON.store(NO_BUTTON, Ordering::Relaxed);
+        retro_run();
+        assert_eq!(
+            *GEOMETRIES.lock().unwrap(),
+            [(240, canvas_height)],
+            "keypad dock geometry must be reported",
+        );
+
+        let ok = layout.button_rect(1, 1).unwrap();
+        *POINTER.lock().unwrap() = Some((
+            pointer_for(ok.x + ok.width / 2, 240),
+            pointer_for(ok.y + ok.height / 2, canvas_height),
+            true,
+        ));
+        retro_run();
+        retro_run();
+        *POINTER.lock().unwrap() = None;
+        retro_run();
+        retro_unload_game();
+        KEYPAD_ENABLED.store(false, Ordering::Relaxed);
+
+        let frames = std::mem::take(&mut *FRAMES.lock().unwrap());
+        assert!(
+            frames
+                .iter()
+                .all(|frame| (frame.width, frame.height, frame.pitch)
+                    == (240, canvas_height, 240 * 2)),
+            "keypad frames must include the dock: {frames:?}",
+        );
+        assert!(
+            frames.iter().any(|frame| frame.first_pixel == Some(RED)),
+            "a pointer press on the OK chip must reach the guest: {frames:?}",
+        );
         retro_deinit();
     }
-    assert_eq!(*FORMATS.lock().unwrap(), [2, 2]);
+    assert_eq!(*FORMATS.lock().unwrap(), [2, 2, 2]);
 }
