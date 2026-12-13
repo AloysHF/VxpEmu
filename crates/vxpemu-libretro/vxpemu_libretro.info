@@ -1,5 +1,5 @@
 # Software Information
-display_name = "VXP (VxpEmu)"
+display_name = "VRE / MRE (VxpEmu)"
 authors = "VxpEmu contributors"
 supported_extensions = "vxp|axf"
 corename = "vxpemu"
@@ -9,7 +9,7 @@ permissions = ""
 display_version = "0.1.0"
 
 # Hardware Information
-manufacturer = "Vogins / MediaTek feature phones"
+manufacturer = "Vogins Technology|MediaTek"
 systemname = "VRE / MRE (VXP)"
 systemid = "vxp"
 
