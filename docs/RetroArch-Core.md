@@ -28,6 +28,8 @@ Nintendo Switch 1 and 2 builds (`vxpemu-switch1-libretro.tar.gz`,
 `vxpemu-switch2-libretro.tar.gz`) ship in the same release; see
 [Switch Libretro Core](Switch-Libretro-Core.md).
 
+The Vita build is VPK-based; see
+[PS Vita Libretro Core](PSV-Libretro-Core.md).
 ## Content
 
 - Extensions: `.vxp` (VRE and MRE), `.axf` (VRE 1.x)
