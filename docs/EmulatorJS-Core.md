@@ -102,14 +102,18 @@ Pixel-art applications look best with nearest-neighbor scaling.
 
 ## Controls
 
-EmulatorJS maps its RetroPad to the core's phone-keypad layout:
+EmulatorJS maps its keyboard and RetroPad to the core's phone-keypad layout:
 
 | Input | Guest key |
 |-------|-----------|
-| Arrow keys / WASD | D-pad |
-| Enter | OK / confirm |
-| Z / X | Left / right soft keys |
-| 0–9, `*`, `#` | Numeric / star / pound keys |
+| Arrow keys / D-pad | Direction keys |
+| Enter / Start | OK / confirm |
+| `X` key / RetroPad A | Left soft key |
+| `Z` key / RetroPad B | Right soft key |
+| `S` key / RetroPad X | `*` (Star) |
+| `A` key / RetroPad Y | `#` (Pound) |
+| `0`–`9` | Digits 0–9 |
+| Hold RetroPad L3 + D-pad / A / B / X / Y / Start / L | Digits 1–4 / 5 / 6 / 7 / 8 / 9 / 0 |
 
 Touch controls and physical gamepads are provided by EmulatorJS and arrive
 through the libretro pointer and RetroPad devices.

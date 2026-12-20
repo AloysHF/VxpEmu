@@ -1,9 +1,9 @@
 //! Physical gamepad-to-guest-key mapping via gilrs.
 //!
 //! The layout mirrors the libretro core's RetroPad mapping one-to-one: D-pad
-//! and sticks move, South/East/Start confirm, North plus the left shoulder is
-//! the left soft key, West plus the right shoulder is the right soft key, L2
-//! fires `*`, R2 fires `#`, and holding Select engages the number layer.
+//! and sticks move, Start confirms, South/East/North/West are the left soft
+//! key, right soft key, `*` and `#`, and holding the left stick click (L3)
+//! engages the number layer. Unused buttons have no aliases.
 
 use gilrs::{Axis, Button, EventType, Gilrs};
 use vxpemu_core::VxpKey;
@@ -77,10 +77,10 @@ fn map_guest_keys(is_pressed: impl Fn(Button) -> bool, axis: impl Fn(Axis) -> f3
     let left = is_pressed(Button::DPadLeft) || stick_left;
     let right = is_pressed(Button::DPadRight) || stick_right;
 
-    // Number layer: directions are 1-4 (up, down, left, right), face buttons
-    // are 5-8 (East, South, North, West), Start is 9, and either shoulder is
-    // 0. Select suppresses normal keys while held and sends nothing alone.
-    if is_pressed(Button::Select) {
+    // Number layer: L3 suppresses the normal keys and turns directions into
+    // 1-4 (up, down, left, right), South/East/North/West into 5-8, Start into
+    // 9, and L into 0. L3 alone sends nothing.
+    if is_pressed(Button::LeftThumb) {
         let mut digits = Vec::new();
         let mut push = |pressed: bool, key: VxpKey| {
             if pressed {
@@ -91,15 +91,12 @@ fn map_guest_keys(is_pressed: impl Fn(Button) -> bool, axis: impl Fn(Axis) -> f3
         push(down, VxpKey::N(2));
         push(left, VxpKey::N(3));
         push(right, VxpKey::N(4));
-        push(is_pressed(Button::East), VxpKey::N(5));
-        push(is_pressed(Button::South), VxpKey::N(6));
+        push(is_pressed(Button::South), VxpKey::N(5));
+        push(is_pressed(Button::East), VxpKey::N(6));
         push(is_pressed(Button::North), VxpKey::N(7));
         push(is_pressed(Button::West), VxpKey::N(8));
         push(is_pressed(Button::Start), VxpKey::N(9));
-        push(
-            is_pressed(Button::LeftTrigger) || is_pressed(Button::RightTrigger),
-            VxpKey::N(0),
-        );
+        push(is_pressed(Button::LeftTrigger), VxpKey::N(0));
         return digits;
     }
 
@@ -116,22 +113,19 @@ fn map_guest_keys(is_pressed: impl Fn(Button) -> bool, axis: impl Fn(Axis) -> f3
     if right {
         keys.push(VxpKey::Right);
     }
-    // A/B/Start all confirm.
-    if is_pressed(Button::South) || is_pressed(Button::East) || is_pressed(Button::Start) {
+    if is_pressed(Button::Start) {
         keys.push(VxpKey::Ok);
     }
-    // X plus the left shoulder duplicate the left soft key.
-    if is_pressed(Button::North) || is_pressed(Button::LeftTrigger) {
+    if is_pressed(Button::South) {
         keys.push(VxpKey::Lsk);
     }
-    // Y plus the right shoulder duplicate the right soft key.
-    if is_pressed(Button::West) || is_pressed(Button::RightTrigger) {
+    if is_pressed(Button::East) {
         keys.push(VxpKey::Rsk);
     }
-    if is_pressed(Button::LeftTrigger2) {
+    if is_pressed(Button::North) {
         keys.push(VxpKey::Star);
     }
-    if is_pressed(Button::RightTrigger2) {
+    if is_pressed(Button::West) {
         keys.push(VxpKey::Pound);
     }
     keys
@@ -187,47 +181,43 @@ mod tests {
     }
 
     #[test]
-    fn face_buttons_and_shoulders_follow_retropad_layout() {
+    fn face_buttons_and_start_follow_retropad_layout() {
         assert_eq!(
             map_guest_keys(|b| b == Button::South, zero_axis),
-            [VxpKey::Ok]
+            [VxpKey::Lsk]
         );
         assert_eq!(
             map_guest_keys(|b| b == Button::East, zero_axis),
-            [VxpKey::Ok]
+            [VxpKey::Rsk]
+        );
+        assert_eq!(
+            map_guest_keys(|b| b == Button::North, zero_axis),
+            [VxpKey::Star]
+        );
+        assert_eq!(
+            map_guest_keys(|b| b == Button::West, zero_axis),
+            [VxpKey::Pound]
         );
         assert_eq!(
             map_guest_keys(|b| b == Button::Start, zero_axis),
             [VxpKey::Ok]
         );
-        assert_eq!(
-            map_guest_keys(|b| b == Button::North, zero_axis),
-            [VxpKey::Lsk]
-        );
-        assert_eq!(
-            map_guest_keys(|b| b == Button::LeftTrigger, zero_axis),
-            [VxpKey::Lsk]
-        );
-        assert_eq!(
-            map_guest_keys(|b| b == Button::West, zero_axis),
-            [VxpKey::Rsk]
-        );
-        assert_eq!(
-            map_guest_keys(|b| b == Button::RightTrigger, zero_axis),
-            [VxpKey::Rsk]
-        );
     }
 
     #[test]
-    fn triggers_map_to_star_and_pound() {
-        assert_eq!(
-            map_guest_keys(|b| b == Button::LeftTrigger2, zero_axis),
-            [VxpKey::Star]
-        );
-        assert_eq!(
-            map_guest_keys(|b| b == Button::RightTrigger2, zero_axis),
-            [VxpKey::Pound]
-        );
+    fn unused_buttons_have_no_alias() {
+        for button in [
+            Button::Select,
+            Button::LeftTrigger,
+            Button::RightTrigger,
+            Button::LeftTrigger2,
+            Button::RightTrigger2,
+        ] {
+            assert!(
+                map_guest_keys(|b| b == button, zero_axis).is_empty(),
+                "{button:?} must be unused"
+            );
+        }
     }
 
     #[test]
@@ -237,34 +227,48 @@ mod tests {
             (Button::DPadDown, VxpKey::N(2)),
             (Button::DPadLeft, VxpKey::N(3)),
             (Button::DPadRight, VxpKey::N(4)),
-            (Button::East, VxpKey::N(5)),
-            (Button::South, VxpKey::N(6)),
+            (Button::South, VxpKey::N(5)),
+            (Button::East, VxpKey::N(6)),
             (Button::North, VxpKey::N(7)),
             (Button::West, VxpKey::N(8)),
             (Button::Start, VxpKey::N(9)),
             (Button::LeftTrigger, VxpKey::N(0)),
-            (Button::RightTrigger, VxpKey::N(0)),
         ] {
             assert_eq!(
-                map_guest_keys(|b| b == Button::Select || b == button, zero_axis),
+                map_guest_keys(|b| b == Button::LeftThumb || b == button, zero_axis),
                 [digit],
-                "{button:?} should map to {digit:?}"
+                "L3 + {button:?} should map to {digit:?}"
             );
         }
     }
 
     #[test]
-    fn number_layer_suppresses_normal_keys_and_select_is_pure_modifier() {
+    fn number_layer_suppresses_normal_keys_and_l3_is_pure_modifier() {
         assert_eq!(
-            map_guest_keys(|b| b == Button::Select || b == Button::North, zero_axis),
+            map_guest_keys(|b| b == Button::LeftThumb || b == Button::North, zero_axis),
             [VxpKey::N(7)]
         );
-        assert!(map_guest_keys(|b| b == Button::Select, zero_axis).is_empty());
+        assert_eq!(
+            map_guest_keys(|b| b == Button::LeftThumb || b == Button::DPadUp, zero_axis),
+            [VxpKey::N(1)]
+        );
+        assert!(map_guest_keys(|b| b == Button::LeftThumb, zero_axis).is_empty());
     }
 
     #[test]
-    fn every_guest_key_is_reachable_from_the_pad() {
-        let buttons = [
+    fn every_guest_key_is_reachable_exactly_once_from_the_pad() {
+        let singles = [
+            Button::DPadUp,
+            Button::DPadDown,
+            Button::DPadLeft,
+            Button::DPadRight,
+            Button::Start,
+            Button::South,
+            Button::East,
+            Button::North,
+            Button::West,
+        ];
+        let chords = [
             Button::DPadUp,
             Button::DPadDown,
             Button::DPadLeft,
@@ -274,25 +278,30 @@ mod tests {
             Button::North,
             Button::West,
             Button::Start,
-            Button::Select,
             Button::LeftTrigger,
-            Button::RightTrigger,
-            Button::LeftTrigger2,
-            Button::RightTrigger2,
         ];
         let mut reached = Vec::new();
-        for button in buttons {
-            for keys in [
-                map_guest_keys(|b| b == button, zero_axis),
-                map_guest_keys(|b| b == Button::Select || b == button, zero_axis),
-            ] {
-                for key in keys {
-                    if !reached.contains(&key) {
-                        reached.push(key);
-                    }
-                }
-            }
+        for button in singles {
+            let keys = map_guest_keys(|b| b == button, zero_axis);
+            assert_eq!(keys.len(), 1, "{button:?} should map to one guest key");
+            assert!(
+                !reached.contains(&keys[0]),
+                "{:?} has more than one pad entry",
+                keys[0]
+            );
+            reached.push(keys[0]);
         }
+        for button in chords {
+            let keys = map_guest_keys(|b| b == Button::LeftThumb || b == button, zero_axis);
+            assert_eq!(keys.len(), 1, "L3 + {button:?} should map to one guest key");
+            assert!(
+                !reached.contains(&keys[0]),
+                "{:?} has more than one pad entry",
+                keys[0]
+            );
+            reached.push(keys[0]);
+        }
+        assert_eq!(reached.len(), ALL_KEYS.len());
         for key in ALL_KEYS {
             assert!(reached.contains(&key), "{key:?} not reachable from the pad");
         }

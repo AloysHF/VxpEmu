@@ -498,21 +498,18 @@ mod tests {
     }
 
     #[test]
-    fn key_map_covers_feature_phone_keys() {
-        let guests = KeyboardMapper::new(&[]).pressed_keys(|_| true);
-        for expected in [
-            VxpKey::Up,
-            VxpKey::Down,
-            VxpKey::Left,
-            VxpKey::Right,
-            VxpKey::Ok,
-            VxpKey::Lsk,
-            VxpKey::Rsk,
-            VxpKey::N(0),
-            VxpKey::N(9),
-        ] {
-            assert!(guests.contains(&expected), "missing {expected:?}");
-        }
+    fn key_map_covers_every_feature_phone_key_once() {
+        let mapper = KeyboardMapper::new(&[]);
+        let mut guests = mapper.pressed_keys(|_| true);
+        let mut expected: Vec<VxpKey> = virtual_keypad::keys().collect();
+        assert_eq!(guests.len(), expected.len());
+        guests.sort();
+        expected.sort();
+        assert_eq!(guests, expected);
+
+        let mut unique = guests.clone();
+        unique.dedup();
+        assert_eq!(unique.len(), 19);
     }
 
     #[test]

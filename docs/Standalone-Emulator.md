@@ -34,28 +34,31 @@ another panel. The default is 240×320.
 
 ### Keyboard
 
+Every guest key has exactly one host key and there are no aliases:
+
 | Host key | Guest key |
 |---|---|
-| Arrow keys | D-pad |
+| Arrow keys | Up / Down / Left / Right |
 | Enter | OK / confirm |
-| Z / X | Left / right soft keys |
-| 0–9 | Number keys |
+| X | Left soft key |
+| Z | Right soft key |
+| S | `*` (Star) |
+| A | `#` (Pound) |
+| 0–9 | Digits 0–9 |
+| Q, W, Right Shift | Not used |
 
 The `--remap` option rebinds a guest key to any host key using
 `GUEST_KEY:KEY` syntax. Guest key names are `0`–`9`, `q` (left soft key),
 `e` (right soft key), `enter` (OK), `left`, `right`, `up`, `down`, `n`
 (`*`), and `m` (`#`); host keys use names such as `space`, `x`, `f1`, or
-`backspace`. Escape is always reserved for exiting. The `*` and `#` keys
-have no default keyboard binding in the window (the gamepad maps them to
-L2/R2), and can be bound with `--remap`:
+`backspace`. Escape is always reserved for exiting:
 
 ```bash
 # Confirm with Space instead of Enter
 vxpemu path/to/app.vxp --remap enter:space
 
-# Put the dpad on WASD and bind `*` to S
-vxpemu path/to/app.vxp --remap up:w --remap down:s --remap left:a --remap right:d \
-  --remap enter:space --remap n:s
+# Put the dpad on function keys
+vxpemu path/to/app.vxp --remap up:f1 --remap down:f2 --remap left:f3 --remap right:f4
 ```
 
 ### Gamepad
@@ -64,21 +67,22 @@ A connected physical gamepad uses the same RetroPad layout as the libretro
 core. Keyboard, gamepad and the optional keypad dock combine as a logical OR
 per guest key:
 
-| RetroPad | Guest key |
+| RetroPad / gamepad button | Guest key |
 |---|---|
 | D-pad, left/right sticks | Direction keys |
-| A / B / Start | OK / confirm |
-| X / L | Left soft key |
-| Y / R | Right soft key |
-| L2 | `*` |
-| R2 | `#` |
-| Hold Select + D-pad/sticks | Digits 1–4 (up, down, left, right) |
-| Hold Select + A/B/X/Y | Digits 5 / 6 / 7 / 8 |
-| Hold Select + Start | Digit 9 |
-| Hold Select + L / R | Digit 0 |
+| Start | OK / confirm |
+| South (A) | Left soft key |
+| East (B) | Right soft key |
+| North (X) | `*` (Star) |
+| West (Y) | `#` (Pound) |
+| Hold L3 + D-pad/sticks | Digits 1–4 (up, down, left, right) |
+| Hold L3 + South/East/North/West | Digits 5 / 6 / 7 / 8 |
+| Hold L3 + Start | Digit 9 |
+| Hold L3 + LeftTrigger (L) | Digit 0 |
+| L alone, R, Select, L2, R2, R3 | Not used |
 
-Select is a pure modifier: while held the normal pad keys are suppressed and
-the chords type the numeric keypad.
+L3 (left stick click) is a pure modifier: while held the normal pad keys are
+suppressed and the chords type the numeric keypad; L3 alone sends nothing.
 
 Press and drag with the left mouse button to send pen events in guest
 screen coordinates.
@@ -173,6 +177,5 @@ without their own capture recipe.
 | `lsk` / `rsk` | Left / right soft keys |
 | `0`-`9`, `star`, `pound` | Numeric keypad |
 
-The `star` (`n`) and `pound` (`m`) keys have no default host keys in the
-window; bind them with `--remap` alongside the keys listed in the Keyboard
-table above.
+Every guest key has exactly one default host key (see the Keyboard table
+above); `*` and `#` are bound to S and A by default.

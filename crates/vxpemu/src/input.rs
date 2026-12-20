@@ -1,8 +1,9 @@
 //! Standalone keyboard-to-guest-key mapping.
 //!
-//! The layout and `--remap GUEST_KEY:KEY` syntax match CoolbarEmu: arrows
-//! move, Enter confirms, Z/X are the soft keys, and the number row drives
-//! the keypad.
+//! The layout and `--remap GUEST_KEY:KEY` syntax cover every guest key
+//! exactly once: arrows move, Enter confirms, X/Z are the soft keys, S/A
+//! are `*`/`#`, and the number row drives the keypad. It matches the
+//! libretro core's `RETRO_DEVICE_KEYBOARD` table.
 
 use std::str::FromStr;
 
@@ -20,17 +21,15 @@ const DEFAULT_KEY_MAP: &[(VxpKey, &[Key])] = &[
     (VxpKey::N(7), &[Key::Key7]),
     (VxpKey::N(8), &[Key::Key8]),
     (VxpKey::N(9), &[Key::Key9]),
-    (VxpKey::Lsk, &[Key::Z]),
-    (VxpKey::Rsk, &[Key::X]),
+    (VxpKey::Lsk, &[Key::X]),
+    (VxpKey::Rsk, &[Key::Z]),
     (VxpKey::Ok, &[Key::Enter]),
     (VxpKey::Left, &[Key::Left]),
     (VxpKey::Right, &[Key::Right]),
     (VxpKey::Up, &[Key::Up]),
     (VxpKey::Down, &[Key::Down]),
-    // `*` and `#` are covered by the gamepad (L2/R2); the window has no
-    // default keyboard keys for them, but `--remap` can bind one.
-    (VxpKey::Star, &[]),
-    (VxpKey::Pound, &[]),
+    (VxpKey::Star, &[Key::S]),
+    (VxpKey::Pound, &[Key::A]),
 ];
 
 /// One `--remap GUEST_KEY:KEY` entry.
@@ -307,30 +306,74 @@ fn parse_key(name: &str) -> Result<Key, String> {
 mod tests {
     use super::*;
 
+    const ALL_GUEST_KEYS: [VxpKey; 19] = [
+        VxpKey::Up,
+        VxpKey::Down,
+        VxpKey::Left,
+        VxpKey::Right,
+        VxpKey::Ok,
+        VxpKey::Lsk,
+        VxpKey::Rsk,
+        VxpKey::N(0),
+        VxpKey::N(1),
+        VxpKey::N(2),
+        VxpKey::N(3),
+        VxpKey::N(4),
+        VxpKey::N(5),
+        VxpKey::N(6),
+        VxpKey::N(7),
+        VxpKey::N(8),
+        VxpKey::N(9),
+        VxpKey::Star,
+        VxpKey::Pound,
+    ];
+
     fn remap(value: &str) -> RemapSpec {
         value.parse().unwrap()
     }
 
     #[test]
-    fn default_mapping_covers_all_keyboard_bound_guest_keys() {
+    fn default_mapping_covers_every_guest_key_exactly_once() {
         let mapper = KeyboardMapper::new(&[]);
-        assert_eq!(
-            mapper.pressed_keys(|_| true),
-            DEFAULT_KEY_MAP
-                .iter()
-                .filter(|(_, keys)| !keys.is_empty())
-                .map(|&(guest_key, _)| guest_key)
-                .collect::<Vec<_>>()
+        assert_eq!(DEFAULT_KEY_MAP.len(), ALL_GUEST_KEYS.len());
+
+        let mut seen = Vec::new();
+        for &(guest_key, host_keys) in DEFAULT_KEY_MAP {
+            assert_eq!(host_keys.len(), 1, "{guest_key:?} must have one host key");
+            let host_key = host_keys[0];
+            assert_eq!(
+                mapper.pressed_keys(|key| key == host_key),
+                [guest_key],
+                "{host_key:?} should map only to {guest_key:?}"
+            );
+            assert!(
+                !seen.contains(&guest_key),
+                "{guest_key:?} has more than one keyboard entry"
+            );
+            seen.push(guest_key);
+        }
+        for key in ALL_GUEST_KEYS {
+            assert!(seen.contains(&key), "{key:?} missing from the keyboard map");
+        }
+
+        assert!(
+            mapper
+                .pressed_keys(|key| matches!(key, Key::Q | Key::W | Key::RightShift))
+                .is_empty(),
+            "Q, W and Right Shift are unused"
         );
     }
 
     #[test]
-    fn remapping_binds_guests_without_a_default_key() {
-        let mapper = KeyboardMapper::new(&[remap("n:s"), remap("m:d")]);
+    fn remapping_rebinds_star_and_pound() {
+        let mapper = KeyboardMapper::new(&[remap("n:f1"), remap("m:f2")]);
         assert_eq!(
-            mapper.pressed_keys(|key| key == Key::S || key == Key::D),
+            mapper.pressed_keys(|key| key == Key::F1 || key == Key::F2),
             [VxpKey::Star, VxpKey::Pound]
         );
+        assert!(mapper
+            .pressed_keys(|key| key == Key::S || key == Key::A)
+            .is_empty());
     }
 
     #[test]
