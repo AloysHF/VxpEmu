@@ -77,7 +77,8 @@ VxpEmu uses the `vxpemu` command, crates and libretro core identifiers.
   save directory
 - **Guest file selection** — applications such as NesGo can open files from
   guest storage with the keypad or by tapping a file name
-- **Libretro core** — loads content, dispatches RetroPad and pointer input,
+- **Libretro core** — loads content, dispatches the unified RetroPad layout
+  (including analog sticks and the Select number layer) and pointer input,
   presents the guest framebuffer (optionally with a virtual phone keypad
   dock), and supports content-bound save states (bincode + LZ4 + CRC32)
 
@@ -101,9 +102,10 @@ cargo run --release -p vxpemu -- path/to/app.vxp
 
 Opens the emulated phone screen in a scaled window (`--scale`, default 2).
 Arrow keys drive the D-pad, Enter is OK, Z/X are the soft keys, and 0–9 are
-the number keys. The left mouse button controls the guest pen. Press
-Escape to quit. Use `--screen WIDTHxHEIGHT` to select the device panel
-explicitly.
+the number keys. A connected physical gamepad uses the same RetroPad layout
+as the libretro core (see [Standalone Emulator](docs/Standalone-Emulator.md)).
+The left mouse button controls the guest pen. Press Escape to quit. Use
+`--screen WIDTHxHEIGHT` to select the device panel explicitly.
 
 `--virtual-keypad` draws an on-screen phone keypad below the guest screen;
 click or drag on it to press keys while the guest screen keeps its pen

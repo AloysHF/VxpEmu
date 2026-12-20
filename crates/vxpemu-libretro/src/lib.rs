@@ -90,8 +90,17 @@ mod pad {
     pub const RIGHT: u32 = 7;
     pub const A: u32 = 8;
     pub const X: u32 = 9;
+    pub const L: u32 = 10;
+    pub const R: u32 = 11;
+    pub const L2: u32 = 12;
+    pub const R2: u32 = 13;
     pub const DEVICE_JOYPAD: u32 = 1;
+    pub const DEVICE_ANALOG: u32 = 5;
     pub const DEVICE_POINTER: u32 = 6;
+    pub const ANALOG_INDEX_LEFT: u32 = 0;
+    pub const ANALOG_INDEX_RIGHT: u32 = 1;
+    pub const ANALOG_X: u32 = 0;
+    pub const ANALOG_Y: u32 = 1;
     pub const POINTER_X: u32 = 0;
     pub const POINTER_Y: u32 = 1;
     pub const POINTER_PRESSED: u32 = 2;
@@ -355,20 +364,70 @@ fn pointer_target(
     }
 }
 
-/// Whether a RetroPad button drives this guest key.
-fn key_from_joypad(key: VxpKey, held: impl Fn(u32) -> bool) -> bool {
-    match key {
-        VxpKey::Up => held(pad::UP),
-        VxpKey::Down => held(pad::DOWN),
-        VxpKey::Left => held(pad::LEFT),
-        VxpKey::Right => held(pad::RIGHT),
-        VxpKey::Ok => held(pad::A) || held(pad::B),
-        VxpKey::Rsk => held(pad::X),
-        VxpKey::Lsk => held(pad::Y),
-        VxpKey::N(5) => held(pad::START),
-        VxpKey::Star => held(pad::SELECT),
-        VxpKey::N(_) | VxpKey::Pound => false,
+const ANALOG_DEADZONE: i16 = 0x4000;
+
+/// Maps RetroPad buttons and analog sticks onto all 19 guest key states.
+///
+/// The layout mirrors the standalone gamepad mapper: D-pad and sticks move,
+/// A/B/Start confirm, X plus L is the left soft key, Y plus R is the right
+/// soft key, L2 fires `*`, R2 fires `#`, and holding Select turns the pad into
+/// a numeric keypad (directions 1-4, A/B/X/Y 5-8, Start 9, L/R 0).
+fn retro_pad_key_states(
+    is_pressed: impl Fn(u32) -> bool,
+    analog: impl Fn(u32, u32) -> i16,
+) -> Vec<(VxpKey, bool)> {
+    let stick_up = analog(pad::ANALOG_INDEX_LEFT, pad::ANALOG_Y) < -ANALOG_DEADZONE
+        || analog(pad::ANALOG_INDEX_RIGHT, pad::ANALOG_Y) < -ANALOG_DEADZONE;
+    let stick_down = analog(pad::ANALOG_INDEX_LEFT, pad::ANALOG_Y) > ANALOG_DEADZONE
+        || analog(pad::ANALOG_INDEX_RIGHT, pad::ANALOG_Y) > ANALOG_DEADZONE;
+    let stick_left = analog(pad::ANALOG_INDEX_LEFT, pad::ANALOG_X) < -ANALOG_DEADZONE
+        || analog(pad::ANALOG_INDEX_RIGHT, pad::ANALOG_X) < -ANALOG_DEADZONE;
+    let stick_right = analog(pad::ANALOG_INDEX_LEFT, pad::ANALOG_X) > ANALOG_DEADZONE
+        || analog(pad::ANALOG_INDEX_RIGHT, pad::ANALOG_X) > ANALOG_DEADZONE;
+
+    let up = is_pressed(pad::UP) || stick_up;
+    let down = is_pressed(pad::DOWN) || stick_down;
+    let left = is_pressed(pad::LEFT) || stick_left;
+    let right = is_pressed(pad::RIGHT) || stick_right;
+
+    if is_pressed(pad::SELECT) {
+        return virtual_keypad::keys()
+            .map(|key| {
+                let pressed = match key {
+                    VxpKey::N(1) => up,
+                    VxpKey::N(2) => down,
+                    VxpKey::N(3) => left,
+                    VxpKey::N(4) => right,
+                    VxpKey::N(5) => is_pressed(pad::A),
+                    VxpKey::N(6) => is_pressed(pad::B),
+                    VxpKey::N(7) => is_pressed(pad::X),
+                    VxpKey::N(8) => is_pressed(pad::Y),
+                    VxpKey::N(9) => is_pressed(pad::START),
+                    VxpKey::N(0) => is_pressed(pad::L) || is_pressed(pad::R),
+                    _ => false,
+                };
+                (key, pressed)
+            })
+            .collect();
     }
+
+    virtual_keypad::keys()
+        .map(|key| {
+            let pressed = match key {
+                VxpKey::Up => up,
+                VxpKey::Down => down,
+                VxpKey::Left => left,
+                VxpKey::Right => right,
+                VxpKey::Ok => is_pressed(pad::A) || is_pressed(pad::B) || is_pressed(pad::START),
+                VxpKey::Lsk => is_pressed(pad::X) || is_pressed(pad::L),
+                VxpKey::Rsk => is_pressed(pad::Y) || is_pressed(pad::R),
+                VxpKey::Star => is_pressed(pad::L2),
+                VxpKey::Pound => is_pressed(pad::R2),
+                VxpKey::N(_) => false,
+            };
+            (key, pressed)
+        })
+        .collect()
 }
 
 /// Write the merged RetroPad and keypad state into the machine.
@@ -376,9 +435,12 @@ fn key_from_joypad(key: VxpKey, held: impl Fn(u32) -> bool) -> bool {
 /// Every key the keypad can press is written each poll, so releases
 /// propagate. `Keypad::press` ignores repeats and `release` ignores missing
 /// keys, so an unchanged state never produces duplicate guest events.
-fn update_keys(machine: &mut VxpMachine, hold: Option<VxpKey>, held: impl Fn(u32) -> bool) {
+fn update_keys(machine: &mut VxpMachine, hold: Option<VxpKey>, pad_states: &[(VxpKey, bool)]) {
     for key in virtual_keypad::keys() {
-        if hold == Some(key) || key_from_joypad(key, &held) {
+        let pad_pressed = pad_states
+            .iter()
+            .any(|&(pad_key, pressed)| pad_key == key && pressed);
+        if hold == Some(key) || pad_pressed {
             machine.keypad_mut().press(key);
         } else {
             machine.keypad_mut().release(key);
@@ -387,7 +449,7 @@ fn update_keys(machine: &mut VxpMachine, hold: Option<VxpKey>, held: impl Fn(u32
 }
 
 /// The RetroPad/pointer descriptors advertised to the frontend.
-fn input_descriptors() -> [InputDescriptor; 12] {
+fn input_descriptors() -> [InputDescriptor; 16] {
     let descriptor = |device, id, description: &'static CStr| InputDescriptor {
         port: 0,
         device,
@@ -400,12 +462,16 @@ fn input_descriptors() -> [InputDescriptor; 12] {
         descriptor(pad::DEVICE_JOYPAD, pad::DOWN, c"D-pad Down"),
         descriptor(pad::DEVICE_JOYPAD, pad::LEFT, c"D-pad Left"),
         descriptor(pad::DEVICE_JOYPAD, pad::RIGHT, c"D-pad Right"),
-        descriptor(pad::DEVICE_JOYPAD, pad::A, c"OK"),
-        descriptor(pad::DEVICE_JOYPAD, pad::B, c"OK"),
-        descriptor(pad::DEVICE_JOYPAD, pad::X, c"Right Soft Key"),
-        descriptor(pad::DEVICE_JOYPAD, pad::Y, c"Left Soft Key"),
-        descriptor(pad::DEVICE_JOYPAD, pad::START, c"5"),
-        descriptor(pad::DEVICE_JOYPAD, pad::SELECT, c"*"),
+        descriptor(pad::DEVICE_JOYPAD, pad::A, c"OK / Confirm"),
+        descriptor(pad::DEVICE_JOYPAD, pad::B, c"OK / Confirm"),
+        descriptor(pad::DEVICE_JOYPAD, pad::START, c"OK / Confirm"),
+        descriptor(pad::DEVICE_JOYPAD, pad::X, c"Left soft key"),
+        descriptor(pad::DEVICE_JOYPAD, pad::L, c"Left soft key"),
+        descriptor(pad::DEVICE_JOYPAD, pad::Y, c"Right soft key"),
+        descriptor(pad::DEVICE_JOYPAD, pad::R, c"Right soft key"),
+        descriptor(pad::DEVICE_JOYPAD, pad::L2, c"Star (*) key"),
+        descriptor(pad::DEVICE_JOYPAD, pad::R2, c"Hash (#) key"),
+        descriptor(pad::DEVICE_JOYPAD, pad::SELECT, c"Number layer (hold)"),
         descriptor(
             pad::DEVICE_POINTER,
             pad::POINTER_PRESSED,
@@ -695,6 +761,10 @@ extern "C" fn retro_run() {
         let height = u32::from(machine.screen().height());
         let joypad =
             |id| input_state.is_some_and(|read| unsafe { read(0, pad::DEVICE_JOYPAD, 0, id) != 0 });
+        let analog = |index, id| {
+            input_state.map_or(0, |read| unsafe { read(0, pad::DEVICE_ANALOG, index, id) })
+        };
+        let pad_states = retro_pad_key_states(joypad, analog);
         let pointer =
             |id| input_state.map_or(0, |read| unsafe { read(0, pad::DEVICE_POINTER, 0, id) });
         let target = pointer_target(
@@ -719,7 +789,7 @@ extern "C" fn retro_run() {
                 machine.pen_lift();
             }
         }
-        update_keys(machine, core.keypad.held(), joypad);
+        update_keys(machine, core.keypad.held(), &pad_states);
 
         machine.run_frame();
 
@@ -1011,9 +1081,13 @@ mod tests {
             pad::RIGHT,
             pad::A,
             pad::B,
-            pad::X,
-            pad::Y,
             pad::START,
+            pad::X,
+            pad::L,
+            pad::Y,
+            pad::R,
+            pad::L2,
+            pad::R2,
             pad::SELECT,
         ] {
             assert!(joypad.contains(&id), "missing joypad descriptor {id}");
@@ -1023,16 +1097,127 @@ mod tests {
         }));
     }
 
+    fn pad_states(is_pressed: impl Fn(u32) -> bool) -> Vec<(VxpKey, bool)> {
+        retro_pad_key_states(is_pressed, |_, _| 0)
+    }
+
+    fn pressed_keys(states: &[(VxpKey, bool)]) -> Vec<VxpKey> {
+        states
+            .iter()
+            .filter(|(_, pressed)| *pressed)
+            .map(|(key, _)| *key)
+            .collect()
+    }
+
     #[test]
-    fn joypad_mapping_matches_the_advertised_controls() {
-        let all = |_id| true;
-        assert!(key_from_joypad(VxpKey::Up, all));
-        assert!(key_from_joypad(VxpKey::Ok, |id| id == pad::B));
-        assert!(key_from_joypad(VxpKey::Lsk, |id| id == pad::Y));
-        assert!(key_from_joypad(VxpKey::Rsk, |id| id == pad::X));
-        assert!(key_from_joypad(VxpKey::N(5), |id| id == pad::START));
-        assert!(key_from_joypad(VxpKey::Star, |id| id == pad::SELECT));
-        assert!(!key_from_joypad(VxpKey::Pound, all));
-        assert!(!key_from_joypad(VxpKey::N(3), all));
+    fn joypad_uses_unified_retropad_layout() {
+        for (id, guest) in [
+            (pad::UP, VxpKey::Up),
+            (pad::DOWN, VxpKey::Down),
+            (pad::LEFT, VxpKey::Left),
+            (pad::RIGHT, VxpKey::Right),
+            (pad::A, VxpKey::Ok),
+            (pad::B, VxpKey::Ok),
+            (pad::START, VxpKey::Ok),
+            (pad::X, VxpKey::Lsk),
+            (pad::L, VxpKey::Lsk),
+            (pad::Y, VxpKey::Rsk),
+            (pad::R, VxpKey::Rsk),
+            (pad::L2, VxpKey::Star),
+            (pad::R2, VxpKey::Pound),
+        ] {
+            assert_eq!(
+                pressed_keys(&pad_states(|pressed_id| pressed_id == id)),
+                [guest],
+                "button {id} should map to {guest:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn joypad_analog_sticks_move_and_use_libretro_y_axis() {
+        let states = retro_pad_key_states(
+            |_| false,
+            |index, id| {
+                if index == pad::ANALOG_INDEX_LEFT && id == pad::ANALOG_Y {
+                    -0x5000
+                } else if index == pad::ANALOG_INDEX_RIGHT && id == pad::ANALOG_X {
+                    0x5000
+                } else {
+                    0
+                }
+            },
+        );
+        assert_eq!(pressed_keys(&states), [VxpKey::Up, VxpKey::Right]);
+    }
+
+    #[test]
+    fn joypad_number_layer_maps_digits_and_suppresses_normal_keys() {
+        let layer = |id: u32| id == pad::SELECT;
+        for (id, digit) in [
+            (pad::UP, 1),
+            (pad::DOWN, 2),
+            (pad::LEFT, 3),
+            (pad::RIGHT, 4),
+            (pad::A, 5),
+            (pad::B, 6),
+            (pad::X, 7),
+            (pad::Y, 8),
+            (pad::START, 9),
+            (pad::L, 0),
+            (pad::R, 0),
+        ] {
+            assert_eq!(
+                pressed_keys(&pad_states(
+                    |pressed_id| layer(pressed_id) || pressed_id == id
+                )),
+                [VxpKey::N(digit)],
+                "Select + button {id} should map to digit {digit}"
+            );
+        }
+        assert!(pressed_keys(&pad_states(layer)).is_empty());
+        assert_eq!(
+            pressed_keys(&pad_states(|id| layer(id) || id == pad::X)),
+            [VxpKey::N(7)]
+        );
+    }
+
+    #[test]
+    fn joypad_covers_every_guest_key() {
+        let buttons = [
+            pad::UP,
+            pad::DOWN,
+            pad::LEFT,
+            pad::RIGHT,
+            pad::A,
+            pad::B,
+            pad::X,
+            pad::Y,
+            pad::START,
+            pad::SELECT,
+            pad::L,
+            pad::R,
+            pad::L2,
+            pad::R2,
+        ];
+        let mut reached = Vec::new();
+        for button in buttons {
+            for states in [
+                pad_states(|id| id == button),
+                pad_states(|id| id == pad::SELECT || id == button),
+            ] {
+                for key in pressed_keys(&states) {
+                    if !reached.contains(&key) {
+                        reached.push(key);
+                    }
+                }
+            }
+        }
+        for key in virtual_keypad::keys() {
+            assert!(
+                reached.contains(&key),
+                "{key:?} not reachable from RetroPad"
+            );
+        }
     }
 }

@@ -13,6 +13,8 @@ use std::path::PathBuf;
 
 use vxpemu_core::display::ScreenSize;
 use vxpemu_core::virtual_keypad::{self, KeypadHold, Layout};
+
+mod gamepad;
 use vxpemu_core::{read_package_info, VxpKey, VxpMachine, FRAME_RATE};
 
 /// Host-key to guest-key mapping, following the feature-phone frontends in
@@ -235,6 +237,7 @@ fn run_window(machine: &mut VxpMachine, scale: u32, keypad: bool) -> Result<()> 
     let mut buffer = vec![0u32; width * canvas_height];
     let mut hold = KeypadHold::new();
     let mut halt_logged = false;
+    let mut gamepad = gamepad::GamepadMapper::new();
 
     while window.is_open() {
         if window.is_key_down(Key::Escape) {
@@ -246,6 +249,11 @@ fn run_window(machine: &mut VxpMachine, scale: u32, keypad: bool) -> Result<()> 
             .filter(|(host, _)| held.contains(host))
             .map(|(_, guest)| *guest)
             .collect();
+        for key in gamepad.pressed_keys() {
+            if !pressed.contains(&key) {
+                pressed.push(key);
+            }
+        }
 
         // The emulated panel is a touch screen: a mouse button held over the
         // window is a finger on the glass, and dragging is a pen move. With

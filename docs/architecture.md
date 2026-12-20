@@ -115,14 +115,16 @@ is UCS-2. See [VXP Package Format](Vxp-Format.md) for the on-disk layouts.
 ## Frontends
 
 - **Standalone** (`crates/vxpemu`): the `vxpemu` binary. Without flags it opens
-  a scaled minifb window and maps host keys onto the phone keypad. Headless
+  a scaled minifb window and maps host keys and a physical gamepad (RetroPad
+  layout) onto the phone keypad. Headless
   modes (`--info`, `--headless`/`--frames`, `--exec-steps` with optional
   `--trace`, and `--screenshot-frames`/`--screenshot` with `--press` and
   `--tap` schedules) drive deterministic package inspection and corpus
   captures. Guest files persist via `--persist-dir`. `--virtual-keypad`
   adds the keypad dock below the screen.
 - **Libretro** (`crates/vxpemu-libretro`): implements the libretro 1 ABI
-  surface and maps RetroPad buttons onto the phone keypad; the pointer
+  surface and maps RetroPad buttons, analog sticks and the Select number
+  layer onto the phone keypad; the pointer
   device drives guest pen input and, with the Virtual Phone Keypad core
   option, the on-screen keypad dock. Both frontends use display dimensions
   declared in the package path when available. The staticlib target also

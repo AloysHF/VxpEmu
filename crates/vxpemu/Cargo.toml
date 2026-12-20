@@ -17,3 +17,4 @@ clap.workspace = true
 env_logger.workspace = true
 image.workspace = true
 minifb.workspace = true
+gilrs.workspace = true

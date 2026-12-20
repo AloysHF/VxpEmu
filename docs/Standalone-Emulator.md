@@ -41,6 +41,28 @@ another panel. The default is 240×320.
 | Z / X | Left / right soft keys |
 | 0–9 | Number keys |
 
+### Gamepad
+
+A connected physical gamepad uses the same RetroPad layout as the libretro
+core. Keyboard, gamepad and the optional keypad dock combine as a logical OR
+per guest key:
+
+| RetroPad | Guest key |
+|---|---|
+| D-pad, left/right sticks | Direction keys |
+| A / B / Start | OK / confirm |
+| X / L | Left soft key |
+| Y / R | Right soft key |
+| L2 | `*` |
+| R2 | `#` |
+| Hold Select + D-pad/sticks | Digits 1–4 (up, down, left, right) |
+| Hold Select + A/B/X/Y | Digits 5 / 6 / 7 / 8 |
+| Hold Select + Start | Digit 9 |
+| Hold Select + L / R | Digit 0 |
+
+Select is a pure modifier: while held the normal pad keys are suppressed and
+the chords type the numeric keypad.
+
 Press and drag with the left mouse button to send pen events in guest
 screen coordinates.
 

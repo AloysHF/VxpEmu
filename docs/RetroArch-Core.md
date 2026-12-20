@@ -42,12 +42,20 @@ The Vita build is VPK-based; see
 
 | RetroPad | Guest key |
 |---|---|
-| D-pad | Direction keys |
-| A / B | OK |
-| Y | Left soft key |
-| X | Right soft key |
-| Start | `5` |
-| Select | `*` |
+| D-pad, left/right sticks | Direction keys |
+| A / B / Start | OK / confirm |
+| X / L | Left soft key |
+| Y / R | Right soft key |
+| L2 | `*` |
+| R2 | `#` |
+| Hold Select + D-pad/sticks | Digits 1–4 (up, down, left, right) |
+| Hold Select + A/B/X/Y | Digits 5 / 6 / 7 / 8 |
+| Hold Select + Start | Digit 9 |
+| Hold Select + L / R | Digit 0 |
+
+Select is a pure modifier: while held the normal pad keys are suppressed and
+the chords type the numeric keypad. The input descriptors registered with the
+frontend expose the same layout.
 
 The pointer device (mouse or touchscreen) is guest pen input on the emulated
 phone screen, which touch-only titles rely on.
