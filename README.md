@@ -69,17 +69,20 @@ VxpEmu uses the `vxpemu` command, crates and libretro core identifiers.
 - **Guest file system** — drive-letter paths over in-memory storage,
   including the executable path used by file-based resource loaders
 - **Standalone frontend** — the `vxpemu` binary opens a scaled minifb window
-  (`--scale`), maps host keys onto the phone keypad, and can draw an optional
-  virtual keypad dock (`--virtual-keypad`); it also offers headless
-  inspection, frame statistics, CPU traces, and PNG capture
+  (`--scale`), maps host keys onto the phone keypad, rebinds any guest key
+  with `--remap GUEST_KEY:KEY`, and can draw an optional virtual keypad dock
+  (`--virtual-keypad`); it also offers headless inspection, frame statistics,
+  CPU traces, and PNG capture
 - **Guest file persistence** — `--persist-dir` loads save files at boot and
   writes guest changes back immediately; the libretro core uses the frontend
   save directory
 - **Guest file selection** — applications such as NesGo can open files from
   guest storage with the keypad or by tapping a file name
-- **Libretro core** — loads content, dispatches RetroPad and pointer input,
-  presents the guest framebuffer (optionally with a virtual phone keypad
-  dock), and supports content-bound save states (bincode + LZ4 + CRC32)
+- **Libretro core** — loads content, dispatches the unified RetroPad layout
+  (including analog sticks and the L3 number layer) and the matching direct
+  keyboard input (`RETRO_DEVICE_KEYBOARD`), presents the guest framebuffer
+  (optionally with a virtual phone keypad dock), and supports content-bound
+  save states (bincode + LZ4 + CRC32)
 
 ### Planned (Roadmap)
 
@@ -100,10 +103,14 @@ cargo run --release -p vxpemu -- path/to/app.vxp
 ```
 
 Opens the emulated phone screen in a scaled window (`--scale`, default 2).
-Arrow keys drive the D-pad, Enter is OK, Z/X are the soft keys, and 0–9 are
-the number keys. The left mouse button controls the guest pen. Press
-Escape to quit. Use `--screen WIDTHxHEIGHT` to select the device panel
-explicitly.
+Arrow keys drive the D-pad, Enter is OK, X/Z are the left/right soft keys,
+S/A are `*`/`#`, and 0–9 are the number keys. Rebind any guest key with
+`--remap GUEST_KEY:KEY` (for example `--remap enter:space`). A connected
+physical gamepad uses the same RetroPad layout as the libretro core, with L3
+as the number-layer modifier (see
+[Standalone Emulator](docs/Standalone-Emulator.md)).
+The left mouse button controls the guest pen. Press Escape to quit. Use
+`--screen WIDTHxHEIGHT` to select the device panel explicitly.
 
 `--virtual-keypad` draws an on-screen phone keypad below the guest screen;
 click or drag on it to press keys while the guest screen keeps its pen

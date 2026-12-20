@@ -115,14 +115,16 @@ is UCS-2. See [VXP Package Format](Vxp-Format.md) for the on-disk layouts.
 ## Frontends
 
 - **Standalone** (`crates/vxpemu`): the `vxpemu` binary. Without flags it opens
-  a scaled minifb window and maps host keys onto the phone keypad. Headless
+  a scaled minifb window and maps host keys and a physical gamepad (RetroPad
+  layout) onto the phone keypad. Headless
   modes (`--info`, `--headless`/`--frames`, `--exec-steps` with optional
   `--trace`, and `--screenshot-frames`/`--screenshot` with `--press` and
   `--tap` schedules) drive deterministic package inspection and corpus
   captures. Guest files persist via `--persist-dir`. `--virtual-keypad`
   adds the keypad dock below the screen.
 - **Libretro** (`crates/vxpemu-libretro`): implements the libretro 1 ABI
-  surface and maps RetroPad buttons onto the phone keypad; the pointer
+  surface and maps RetroPad buttons, analog sticks and the L3 number layer
+  onto the phone keypad, alongside matching direct keyboard input; the pointer
   device drives guest pen input and, with the Virtual Phone Keypad core
   option, the on-screen keypad dock. Both frontends use display dimensions
   declared in the package path when available. The staticlib target also
@@ -135,7 +137,7 @@ is UCS-2. See [VXP Package Format](Vxp-Format.md) for the on-disk layouts.
   engine, save states, and ARM/Thumb CPU instruction semantics
 - The libretro integration test links the C entry points by symbol name
   and checks package loading, RGB565 video, panel geometry, and the
-  RetroPad A and B mappings with a synthetic guest
+  RetroPad Start mapping with a synthetic guest
 - Regression tests for runtime bugs assert the semantic outcome of the fix
   and are verified by temporarily reverting the fix
 - Compatibility verification uses the deterministic headless capture

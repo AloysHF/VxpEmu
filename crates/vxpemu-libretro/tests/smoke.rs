@@ -247,7 +247,7 @@ fn libretro_loads_packages_and_presents_retropad_input() {
         retro_set_input_state(input);
         retro_init();
         for (extension, button, profile, width, height) in
-            [("axf", 8, "", 240, 320), ("vxp", 0, "-480x800", 480, 800)]
+            [("axf", 3, "", 240, 320), ("vxp", 3, "-480x800", 480, 800)]
         {
             let path = std::env::temp_dir().join(format!(
                 "vxpemu-libretro-{}{profile}.{extension}",

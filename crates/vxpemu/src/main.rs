@@ -13,30 +13,11 @@ use std::path::PathBuf;
 
 use vxpemu_core::display::ScreenSize;
 use vxpemu_core::virtual_keypad::{self, KeypadHold, Layout};
-use vxpemu_core::{read_package_info, VxpKey, VxpMachine, FRAME_RATE};
 
-/// Host-key to guest-key mapping, following the feature-phone frontends in
-/// this emulator family: arrows move, Enter confirms, Z/X are the soft keys,
-/// and the number row drives the keypad.
-const KEY_MAP: &[(Key, VxpKey)] = &[
-    (Key::Up, VxpKey::Up),
-    (Key::Down, VxpKey::Down),
-    (Key::Left, VxpKey::Left),
-    (Key::Right, VxpKey::Right),
-    (Key::Enter, VxpKey::Ok),
-    (Key::Z, VxpKey::Lsk),
-    (Key::X, VxpKey::Rsk),
-    (Key::Key0, VxpKey::N(0)),
-    (Key::Key1, VxpKey::N(1)),
-    (Key::Key2, VxpKey::N(2)),
-    (Key::Key3, VxpKey::N(3)),
-    (Key::Key4, VxpKey::N(4)),
-    (Key::Key5, VxpKey::N(5)),
-    (Key::Key6, VxpKey::N(6)),
-    (Key::Key7, VxpKey::N(7)),
-    (Key::Key8, VxpKey::N(8)),
-    (Key::Key9, VxpKey::N(9)),
-];
+mod gamepad;
+mod input;
+use input::{KeyboardMapper, RemapSpec};
+use vxpemu_core::{read_package_info, VxpKey, VxpMachine, FRAME_RATE};
 
 /// VxpEmu — Vogins VRE / MediaTek MRE (.vxp) feature-phone application emulator.
 #[derive(Debug, Parser)]
@@ -99,6 +80,10 @@ struct Args {
     /// Scripted screen taps as `frame:x:y` triples, e.g. `20:120:160`.
     #[arg(long, value_name = "SCHEDULE", value_delimiter = ',')]
     tap: Vec<String>,
+
+    /// Remap a guest key in GUEST_KEY:KEY format.
+    #[arg(long = "remap", value_name = "GUEST_KEY:KEY")]
+    remappings: Vec<RemapSpec>,
 }
 
 fn parse_key(name: &str) -> Option<VxpKey> {
@@ -205,7 +190,12 @@ fn compose_frame(
 }
 
 /// Present the guest screen in an interactive window until Escape or close.
-fn run_window(machine: &mut VxpMachine, scale: u32, keypad: bool) -> Result<()> {
+fn run_window(
+    machine: &mut VxpMachine,
+    scale: u32,
+    keypad: bool,
+    remappings: &[RemapSpec],
+) -> Result<()> {
     let (width, height) = (
         usize::from(machine.screen().width()),
         usize::from(machine.screen().height()),
@@ -235,17 +225,19 @@ fn run_window(machine: &mut VxpMachine, scale: u32, keypad: bool) -> Result<()> 
     let mut buffer = vec![0u32; width * canvas_height];
     let mut hold = KeypadHold::new();
     let mut halt_logged = false;
+    let keyboard = KeyboardMapper::new(remappings);
+    let mut gamepad = gamepad::GamepadMapper::new();
 
     while window.is_open() {
         if window.is_key_down(Key::Escape) {
             break;
         }
-        let held = window.get_keys();
-        let mut pressed: Vec<VxpKey> = KEY_MAP
-            .iter()
-            .filter(|(host, _)| held.contains(host))
-            .map(|(_, guest)| *guest)
-            .collect();
+        let mut pressed = keyboard.pressed_keys(|key| window.is_key_down(key));
+        for key in gamepad.pressed_keys() {
+            if !pressed.contains(&key) {
+                pressed.push(key);
+            }
+        }
 
         // The emulated panel is a touch screen: a mouse button held over the
         // window is a finger on the glass, and dragging is a pen move. With
@@ -438,7 +430,12 @@ fn main() -> Result<()> {
         return Ok(());
     }
 
-    run_window(&mut machine, args.scale, args.virtual_keypad)
+    run_window(
+        &mut machine,
+        args.scale,
+        args.virtual_keypad,
+        &args.remappings,
+    )
 }
 
 /// Encode RGB565 pixels as an RGB8 PNG.
@@ -501,24 +498,39 @@ mod tests {
     }
 
     #[test]
-    fn key_map_covers_feature_phone_keys() {
-        let guests: Vec<VxpKey> = KEY_MAP.iter().map(|(_, key)| *key).collect();
-        for expected in [
-            VxpKey::Up,
-            VxpKey::Down,
-            VxpKey::Left,
-            VxpKey::Right,
-            VxpKey::Ok,
-            VxpKey::Lsk,
-            VxpKey::Rsk,
-            VxpKey::N(0),
-            VxpKey::N(9),
-        ] {
-            assert!(
-                guests.contains(&expected),
-                "missing {expected:?} in KEY_MAP"
-            );
-        }
+    fn key_map_covers_every_feature_phone_key_once() {
+        let mapper = KeyboardMapper::new(&[]);
+        let mut guests = mapper.pressed_keys(|_| true);
+        let mut expected: Vec<VxpKey> = virtual_keypad::keys().collect();
+        assert_eq!(guests.len(), expected.len());
+        guests.sort();
+        expected.sort();
+        assert_eq!(guests, expected);
+
+        let mut unique = guests.clone();
+        unique.dedup();
+        assert_eq!(unique.len(), 19);
+    }
+
+    #[test]
+    fn parses_key_remappings() {
+        let args = Args::try_parse_from([
+            "vxpemu",
+            "app.vxp",
+            "--remap",
+            "enter:space",
+            "--remap",
+            "up:w",
+        ])
+        .unwrap();
+
+        assert_eq!(args.remappings.len(), 2);
+        assert_eq!(args.remappings[0].to_string(), "enter:space");
+    }
+
+    #[test]
+    fn rejects_invalid_key_remappings() {
+        assert!(Args::try_parse_from(["vxpemu", "app.vxp", "--remap", "enter:escape"]).is_err());
     }
 
     #[test]

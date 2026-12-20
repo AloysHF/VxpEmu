@@ -29,8 +29,8 @@ vxpemu wpzj0224qv800.axf --screenshot battle.png --screenshot-frames 480 \
 For the blocks control run, keep `20:lsk,40:ok,100:ok` and omit the
 right presses. For the helicopter control run, omit `--press`. Use
 `--headless --frames N` with the same schedule to check the guest halt
-status. In libretro, use A or B to send OK, Y for the left soft key, and
-the D-pad for the directions.
+status. In libretro, use Start to send OK, A for the left soft key, B for
+the right soft key, and the D-pad for the directions.
 
 For 王牌战机, the OK presses advance through the introduction, aircraft
 selection, and controls prompt into the battle. The gallery shows the title

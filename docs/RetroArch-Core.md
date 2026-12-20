@@ -42,12 +42,46 @@ The Vita build is VPK-based; see
 
 | RetroPad | Guest key |
 |---|---|
-| D-pad | Direction keys |
-| A / B | OK |
-| Y | Left soft key |
-| X | Right soft key |
-| Start | `5` |
-| Select | `*` |
+| D-pad, left/right sticks | Direction keys |
+| Start | OK / confirm |
+| A | Left soft key |
+| B | Right soft key |
+| X | `*` (Star) |
+| Y | `#` (Pound) |
+| Hold L3 + D-pad/sticks | Digits 1–4 (up, down, left, right) |
+| Hold L3 + A/B/X/Y | Digits 5 / 6 / 7 / 8 |
+| Hold L3 + Start | Digit 9 |
+| Hold L3 + L | Digit 0 |
+| L alone, R, Select, L2, R2, R3 | Not used |
+
+L3 is a pure modifier: while held the normal pad keys are suppressed and the
+chords type the numeric keypad; L3 alone sends nothing. The input descriptors
+registered with the frontend expose the same layout without duplicate entries
+for unused buttons.
+
+### Keyboard
+
+Keyboard input is polled through `RETRO_DEVICE_KEYBOARD` and mirrors the
+standalone default layout. Every guest key has exactly one host key and there
+are no aliases:
+
+| Host key | Guest key |
+|---|---|
+| `0`–`9` | Digits 0–9 |
+| Arrow keys | Direction keys |
+| `X` | Left soft key |
+| `Z` | Right soft key |
+| `S` | `*` (Star) |
+| `A` | `#` (Pound) |
+| `Enter` | OK / confirm |
+| `Q`, `W`, `Right Shift` | Not used |
+
+The direct keyboard table agrees with RetroArch's default keyboard-to-RetroPad
+bindings: X maps to RetroPad A (left soft key), Z to B (right soft key), S to
+X (`*`), A to Y (`#`), Q to L (unused), Enter to Start (OK), and the arrow
+keys to the D-pad. Both routes therefore resolve the same physical key to the
+same guest key, so one press never triggers two guest keys. RetroPad, keyboard
+and the virtual keypad combine as a logical OR per guest key.
 
 The pointer device (mouse or touchscreen) is guest pen input on the emulated
 phone screen, which touch-only titles rely on.
