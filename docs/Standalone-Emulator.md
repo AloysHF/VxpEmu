@@ -41,6 +41,23 @@ another panel. The default is 240×320.
 | Z / X | Left / right soft keys |
 | 0–9 | Number keys |
 
+The `--remap` option rebinds a guest key to any host key using
+`GUEST_KEY:KEY` syntax. Guest key names are `0`–`9`, `q` (left soft key),
+`e` (right soft key), `enter` (OK), `left`, `right`, `up`, `down`, `n`
+(`*`), and `m` (`#`); host keys use names such as `space`, `x`, `f1`, or
+`backspace`. Escape is always reserved for exiting. The `*` and `#` keys
+have no default keyboard binding in the window (the gamepad maps them to
+L2/R2), and can be bound with `--remap`:
+
+```bash
+# Confirm with Space instead of Enter
+vxpemu path/to/app.vxp --remap enter:space
+
+# Put the dpad on WASD and bind `*` to S
+vxpemu path/to/app.vxp --remap up:w --remap down:s --remap left:a --remap right:d \
+  --remap enter:space --remap n:s
+```
+
 ### Gamepad
 
 A connected physical gamepad uses the same RetroPad layout as the libretro
@@ -156,5 +173,6 @@ without their own capture recipe.
 | `lsk` / `rsk` | Left / right soft keys |
 | `0`-`9`, `star`, `pound` | Numeric keypad |
 
-The `star` and `pound` names apply to scripted headless input; the window
-maps the keys listed in the Keyboard table above.
+The `star` (`n`) and `pound` (`m`) keys have no default host keys in the
+window; bind them with `--remap` alongside the keys listed in the Keyboard
+table above.

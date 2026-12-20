@@ -69,9 +69,10 @@ VxpEmu uses the `vxpemu` command, crates and libretro core identifiers.
 - **Guest file system** — drive-letter paths over in-memory storage,
   including the executable path used by file-based resource loaders
 - **Standalone frontend** — the `vxpemu` binary opens a scaled minifb window
-  (`--scale`), maps host keys onto the phone keypad, and can draw an optional
-  virtual keypad dock (`--virtual-keypad`); it also offers headless
-  inspection, frame statistics, CPU traces, and PNG capture
+  (`--scale`), maps host keys onto the phone keypad, rebinds any guest key
+  with `--remap GUEST_KEY:KEY`, and can draw an optional virtual keypad dock
+  (`--virtual-keypad`); it also offers headless inspection, frame statistics,
+  CPU traces, and PNG capture
 - **Guest file persistence** — `--persist-dir` loads save files at boot and
   writes guest changes back immediately; the libretro core uses the frontend
   save directory
@@ -102,8 +103,10 @@ cargo run --release -p vxpemu -- path/to/app.vxp
 
 Opens the emulated phone screen in a scaled window (`--scale`, default 2).
 Arrow keys drive the D-pad, Enter is OK, Z/X are the soft keys, and 0–9 are
-the number keys. A connected physical gamepad uses the same RetroPad layout
-as the libretro core (see [Standalone Emulator](docs/Standalone-Emulator.md)).
+the number keys. Rebind any guest key with `--remap GUEST_KEY:KEY` (for
+example `--remap enter:space`). A connected physical gamepad uses the same
+RetroPad layout as the libretro core (see
+[Standalone Emulator](docs/Standalone-Emulator.md)).
 The left mouse button controls the guest pen. Press Escape to quit. Use
 `--screen WIDTHxHEIGHT` to select the device panel explicitly.
 
