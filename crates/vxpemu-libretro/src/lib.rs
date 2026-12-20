@@ -525,7 +525,7 @@ fn input_descriptors() -> [InputDescriptor; 12] {
         descriptor(
             pad::DEVICE_POINTER,
             pad::POINTER_PRESSED,
-            c"Touch Screen / Virtual Keypad",
+            c"Touch / Virtual Keypad",
         ),
         // Terminator.
         InputDescriptor {
