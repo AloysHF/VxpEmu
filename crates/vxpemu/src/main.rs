@@ -194,8 +194,11 @@ fn compose_frame(
     canvas.clear();
     canvas.resize(canvas_width * canvas_height, 0);
     let layout = Layout::new(width as u32, height as u32);
-    let guest_x = layout.guest_x() as usize;
-    let guest_y = layout.guest_y() as usize;
+    let (guest_x, guest_y) = if keypad {
+        (layout.guest_x() as usize, layout.guest_y() as usize)
+    } else {
+        (0, 0)
+    };
     let guest = machine.screen().pixels();
     for row in 0..height {
         let src = row * width;
