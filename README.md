@@ -112,9 +112,9 @@ as the number-layer modifier (see
 The left mouse button controls the guest pen. Press Escape to quit. Use
 `--screen WIDTHxHEIGHT` to select the device panel explicitly.
 
-`--virtual-keypad` draws an on-screen phone keypad below the guest screen;
-click or drag on it to press keys while the guest screen keeps its pen
-input.
+`--virtual-keypad` draws an on-screen phone keypad around the guest screen
+(a 3x7 dock below in portrait, or two 3x4 side rails in landscape); click or
+drag on it to press keys while the guest screen keeps its pen input.
 
 Use `--persist-dir DIR` to keep guest-created files on disk across runs
 (save data loads back at boot); the RetroArch core persists under the

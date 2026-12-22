@@ -157,7 +157,27 @@ fn rgb565_to_0rgb(pixel: u16) -> u32 {
     0xFF00_0000 | ((r << 3) | (r >> 2)) << 16 | ((g << 2) | (g >> 4)) << 8 | ((b << 3) | (b >> 2))
 }
 
-/// Compose the presented canvas: guest pixels on top, keypad dock below when
+/// Presented canvas size: guest size, or the guest plus the keypad dock
+/// (portrait) / side rails (landscape).
+fn canvas_size(guest_width: u32, guest_height: u32, keypad: bool) -> (u32, u32) {
+    if !keypad {
+        return (guest_width, guest_height);
+    }
+    if guest_width > guest_height {
+        (
+            Layout::canvas_width(guest_width, guest_height),
+            guest_height,
+        )
+    } else {
+        (
+            guest_width,
+            Layout::canvas_height(guest_width, guest_height),
+        )
+    }
+}
+
+/// Compose the presented canvas: guest pixels at the layout's guest origin,
+/// with the keypad area (dock below or side rails) painted around it when
 /// enabled. Returns the canvas width and height.
 fn compose_frame(
     canvas: &mut Vec<u16>,
@@ -169,24 +189,30 @@ fn compose_frame(
         usize::from(machine.screen().width()),
         usize::from(machine.screen().height()),
     );
-    let canvas_height = if keypad {
-        Layout::canvas_height(width as u32, height as u32) as usize
-    } else {
-        height
-    };
+    let (canvas_width, canvas_height) = canvas_size(width as u32, height as u32, keypad);
+    let (canvas_width, canvas_height) = (canvas_width as usize, canvas_height as usize);
     canvas.clear();
-    canvas.resize(width * canvas_height, 0);
-    canvas[..width * height].copy_from_slice(machine.screen().pixels());
+    canvas.resize(canvas_width * canvas_height, 0);
+    let layout = Layout::new(width as u32, height as u32);
+    let guest_x = layout.guest_x() as usize;
+    let guest_y = layout.guest_y() as usize;
+    let guest = machine.screen().pixels();
+    for row in 0..height {
+        let src = row * width;
+        let dst = (row + guest_y) * canvas_width + guest_x;
+        canvas[dst..dst + width].copy_from_slice(&guest[src..src + width]);
+    }
     if keypad {
         virtual_keypad::draw(
             canvas,
-            width as u32,
+            canvas_width as u32,
             canvas_height as u32,
+            width as u32,
             height as u32,
             held,
         );
     }
-    (width, canvas_height)
+    (canvas_width, canvas_height)
 }
 
 /// Present the guest screen in an interactive window until Escape or close.
@@ -200,11 +226,8 @@ fn run_window(
         usize::from(machine.screen().width()),
         usize::from(machine.screen().height()),
     );
-    let canvas_height = if keypad {
-        Layout::canvas_height(width as u32, height as u32) as usize
-    } else {
-        height
-    };
+    let (canvas_width, canvas_height) = canvas_size(width as u32, height as u32, keypad);
+    let (canvas_width, canvas_height) = (canvas_width as usize, canvas_height as usize);
     let layout = Layout::new(width as u32, height as u32);
     let scale_i32 = scale as i32;
     let title = machine
@@ -214,15 +237,15 @@ fn run_window(
         .unwrap_or_else(|| "VxpEmu".to_owned());
     let mut window = Window::new(
         &format!("VxpEmu — {title}"),
-        width * scale as usize,
+        canvas_width * scale as usize,
         canvas_height * scale as usize,
         WindowOptions::default(),
     )
     .context("failed to open window")?;
     window.set_target_fps(FRAME_RATE as usize);
 
-    let mut canvas = vec![0u16; width * canvas_height];
-    let mut buffer = vec![0u32; width * canvas_height];
+    let mut canvas = vec![0u16; canvas_width * canvas_height];
+    let mut buffer = vec![0u32; canvas_width * canvas_height];
     let mut hold = KeypadHold::new();
     let mut halt_logged = false;
     let keyboard = KeyboardMapper::new(remappings);
@@ -241,19 +264,19 @@ fn run_window(
 
         // The emulated panel is a touch screen: a mouse button held over the
         // window is a finger on the glass, and dragging is a pen move. With
-        // the keypad dock on, a press below the guest screen lands on a key
-        // instead.
+        // the keypad on, a press in the keypad area (dock below or side rails)
+        // lands on a key instead.
         let point = window
             .get_mouse_pos(MouseMode::Discard)
             .map(|(x, y)| (x as i32 / scale_i32, y as i32 / scale_i32));
         match (keypad, window.get_mouse_down(MouseButton::Left), point) {
-            (true, true, Some(point)) if point.1 >= height as i32 => {
+            (true, true, Some(point)) if layout.in_keypad_area(point.0, point.1) => {
                 hold.set(layout.button_at(point.0, point.1).map(|button| button.key));
                 machine.pen_lift();
             }
             (true, true, Some(point)) => {
                 hold.clear();
-                machine.pen_to(point.0, point.1);
+                machine.pen_to(point.0 - layout.guest_x(), point.1 - layout.guest_y());
             }
             (true, _, _) => {
                 hold.clear();
@@ -286,7 +309,7 @@ fn run_window(
             *output = rgb565_to_0rgb(pixel);
         }
         window
-            .update_with_buffer(&buffer, width, canvas_height)
+            .update_with_buffer(&buffer, canvas_width, canvas_height)
             .context("failed to present frame")?;
     }
     Ok(())

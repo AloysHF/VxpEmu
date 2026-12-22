@@ -95,14 +95,17 @@ phone screen, which touch-only titles rely on.
 ### Virtual Phone Keypad
 
 When enabled, the core presents the guest screen with a phone-style keypad
-dock drawn below it: soft keys, the d-pad, OK, digits 0–9, and `*`/`#`. The
-presented frame grows by the dock height; the core reports the geometry
-change so RetroArch resizes instead of stretching the old viewport.
+around it: soft keys, the d-pad, OK, digits 0–9, and `*`/`#`. A portrait
+screen uses a 3x7 dock below the game; a landscape screen uses two 3x4 side
+rails flanking the centred guest (soft keys, d-pad and OK on the left, the
+T9 digits plus `*`/`#` on the right), each vertically centred. The presented
+frame grows to fit the keypad area; the core reports the geometry change so
+RetroArch resizes instead of stretching the old viewport.
 
 The pointer works in one of two ways depending on where it is pressed:
 
 - On the guest screen it stays guest pen input.
-- On the keypad dock it presses that key until the pointer is released or
+- On the keypad area it presses that key until the pointer is released or
   dragged off the button.
 
 The option can be toggled while content is running. The Android frontend

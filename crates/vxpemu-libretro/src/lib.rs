@@ -318,13 +318,17 @@ fn read_core_options(mut get: impl FnMut(&CStr) -> Option<String>) -> CoreOption
     options
 }
 
-/// Height of the presented frame: the guest screen alone, or the screen plus
-/// the keypad dock when the virtual keypad is enabled.
-fn presented_height(virtual_keypad: bool, width: u32, height: u32) -> u32 {
-    if virtual_keypad {
-        Layout::canvas_height(width, height)
+/// Presented frame size: the guest screen alone, or the screen plus the
+/// keypad area (dock below in portrait, side rails in landscape) when the
+/// virtual keypad is enabled.
+fn presented_size(virtual_keypad: bool, width: u32, height: u32) -> (u32, u32) {
+    if !virtual_keypad {
+        return (width, height);
+    }
+    if Layout::new(width, height).is_landscape() {
+        (Layout::canvas_width(width, height), height)
     } else {
-        height
+        (width, Layout::canvas_height(width, height))
     }
 }
 
@@ -348,8 +352,8 @@ enum PointerTarget {
 /// Resolve a frontend pointer sample against the presented canvas.
 ///
 /// Presses on the guest screen are pen input, which titles with touch
-/// controls rely on. With the virtual keypad enabled the dock is hit in the
-/// same presented-canvas coordinates it is drawn in.
+/// controls rely on. With the virtual keypad enabled the keypad area is hit
+/// in the same presented-canvas coordinates it is drawn in.
 fn pointer_target(
     virtual_keypad: bool,
     width: u32,
@@ -361,17 +365,24 @@ fn pointer_target(
     if !pressed {
         return PointerTarget::None;
     }
-    let canvas_x = pointer_to_canvas(x, width);
-    let canvas_y = pointer_to_canvas(y, presented_height(virtual_keypad, width, height));
-    if virtual_keypad && canvas_y >= height as i32 {
-        match Layout::new(width, height).button_at(canvas_x, canvas_y) {
+    let layout = Layout::new(width, height);
+    let (canvas_width, canvas_height) = presented_size(virtual_keypad, width, height);
+    let canvas_x = pointer_to_canvas(x, canvas_width);
+    let canvas_y = pointer_to_canvas(y, canvas_height);
+    if virtual_keypad && layout.in_keypad_area(canvas_x, canvas_y) {
+        match layout.button_at(canvas_x, canvas_y) {
             Some(button) => PointerTarget::Key(button.key),
             None => PointerTarget::None,
         }
     } else {
+        let (guest_x, guest_y) = if virtual_keypad {
+            (layout.guest_x(), layout.guest_y())
+        } else {
+            (0, 0)
+        };
         PointerTarget::Pen {
-            x: canvas_x,
-            y: canvas_y,
+            x: canvas_x - guest_x,
+            y: canvas_y - guest_y,
         }
     }
 }
@@ -557,13 +568,14 @@ fn notify_display_geometry(environment: Option<EnvironmentCallback>, width: u32,
     let Some(environment) = environment else {
         return;
     };
+    let (max_width, max_height) = presented_size(true, width, height);
     let geometry = Geometry {
         base_width: width,
         base_height: height,
-        max_width: width.max(480),
+        max_width: max_width.max(width).max(480),
         // The keypad can be toggled at runtime, so the maximum already
-        // covers the taller dock canvas.
-        max_height: presented_height(true, width, height).max(height.max(800)),
+        // covers the taller/wider keypad canvas.
+        max_height: max_height.max(height.max(800)),
         aspect_ratio: width as f32 / height as f32,
     };
     if unsafe { environment(cmd::SET_GEOMETRY, &geometry as *const _ as *mut c_void) } {
@@ -674,15 +686,16 @@ extern "C" fn retro_get_system_av_info(info: *mut SystemAvInfo) {
         })
         .unwrap_or((240, 320));
     let info = unsafe { &mut *info };
-    let height = presented_height(core.options.virtual_keypad, w, h);
+    let (width, height) = presented_size(core.options.virtual_keypad, w, h);
+    let (max_width, max_height) = presented_size(true, w, h);
     info.geometry = Geometry {
-        base_width: w,
+        base_width: width,
         base_height: height,
-        max_width: w.max(480),
+        max_width: max_width.max(480).max(width),
         // The keypad can be toggled at runtime, so the maximum already
-        // covers the taller dock canvas.
-        max_height: presented_height(true, w, h).max(h.max(800)),
-        aspect_ratio: w as f32 / height as f32,
+        // covers the taller/wider keypad canvas.
+        max_height: max_height.max(h.max(800)),
+        aspect_ratio: width as f32 / height as f32,
     };
     info.timing = SystemTiming {
         fps: f64::from(FRAME_RATE),
@@ -846,34 +859,48 @@ extern "C" fn retro_run() {
 
         machine.run_frame();
 
-        // Toggling the keypad changes the presented frame height; tell the
+        // Toggling the keypad changes the presented frame size; tell the
         // frontend so it resizes instead of stretching the old viewport.
-        let presented = presented_height(core.options.virtual_keypad, width, height);
-        if (width, presented) != core.presented_size {
-            notify_display_geometry(environment, width, presented);
-            core.presented_size = (width, presented);
+        let (presented_width, presented_height) =
+            presented_size(core.options.virtual_keypad, width, height);
+        if (presented_width, presented_height) != core.presented_size {
+            notify_display_geometry(environment, presented_width, presented_height);
+            core.presented_size = (presented_width, presented_height);
         }
 
         let screen = machine.screen();
         core.canvas.clear();
-        core.canvas.extend_from_slice(screen.pixels());
         if core.options.virtual_keypad {
-            core.canvas.resize(width as usize * presented as usize, 0);
+            core.canvas
+                .resize((presented_width * presented_height) as usize, 0);
+            let layout = Layout::new(width, height);
+            let guest_x = layout.guest_x() as usize;
+            let guest_y = layout.guest_y() as usize;
+            let guest = screen.pixels();
+            for row in 0..height as usize {
+                let src = row * width as usize;
+                let dst = (row + guest_y) * presented_width as usize + guest_x;
+                core.canvas[dst..dst + width as usize]
+                    .copy_from_slice(&guest[src..src + width as usize]);
+            }
             virtual_keypad::draw(
                 &mut core.canvas,
+                presented_width,
+                presented_height,
                 width,
-                presented,
                 height,
                 core.keypad.held(),
             );
+        } else {
+            core.canvas.extend_from_slice(screen.pixels());
         }
         if let Some(video) = video_refresh {
             unsafe {
                 video(
                     core.canvas.as_ptr() as *const c_void,
-                    width,
-                    presented,
-                    width as usize * 2,
+                    presented_width,
+                    presented_height,
+                    presented_width as usize * 2,
                 );
             }
         }
@@ -1025,11 +1052,17 @@ mod tests {
     }
 
     #[test]
-    fn presented_height_adds_the_dock_only_when_enabled() {
-        assert_eq!(presented_height(false, 240, 320), 320);
-        let enabled = presented_height(true, 240, 320);
-        assert!(enabled > 320);
-        assert_eq!(enabled, Layout::canvas_height(240, 320));
+    fn presented_size_adds_the_dock_only_when_enabled() {
+        assert_eq!(presented_size(false, 240, 320), (240, 320));
+        let (width, height) = presented_size(true, 240, 320);
+        assert_eq!(width, 240);
+        assert!(height > 320);
+        assert_eq!(height, Layout::canvas_height(240, 320));
+        // A landscape screen grows sideways instead of downwards.
+        let (width, height) = presented_size(true, 320, 240);
+        assert!(width > 320);
+        assert_eq!(height, 240);
+        assert_eq!(width, Layout::canvas_width(320, 240));
     }
 
     #[test]
@@ -1058,7 +1091,7 @@ mod tests {
         }
 
         // Enabling the keypad keeps screen presses as pen input.
-        let canvas = presented_height(true, 240, 320);
+        let canvas = presented_size(true, 240, 320).1;
         let target = pointer_target(
             true,
             240,
@@ -1073,7 +1106,7 @@ mod tests {
     #[test]
     fn pointer_on_the_dock_presses_its_button() {
         let layout = Layout::new(240, 320);
-        let canvas = presented_height(true, 240, 320);
+        let canvas = presented_size(true, 240, 320).1;
         for (row, row_buttons) in virtual_keypad::BUTTONS.iter().enumerate() {
             for (column, button) in row_buttons.iter().enumerate() {
                 let Some(button) = button else {
@@ -1100,7 +1133,7 @@ mod tests {
     #[test]
     fn released_pointer_and_dock_gaps_are_no_ops() {
         let dock_x = pointer_for(120, 240);
-        let dock_height = presented_height(true, 240, 320);
+        let dock_height = presented_size(true, 240, 320).1;
         let dock_y = pointer_for(dock_height as i32 - 10, dock_height);
         assert_eq!(
             pointer_target(true, 240, 320, dock_x, dock_y, false),
@@ -1108,7 +1141,7 @@ mod tests {
         );
 
         let layout = Layout::new(240, 320);
-        let canvas = presented_height(true, 240, 320);
+        let canvas = presented_size(true, 240, 320).1;
         let cell = layout.button_rect(2, 0).unwrap();
         assert_eq!(
             pointer_target(
