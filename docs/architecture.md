@@ -30,7 +30,7 @@ cross-compilation targets do not provide.
 | `emulator` | `VxpMachine`: package + CPU + screen + keypad + files + API bridge, boot protocol, event loop, `vm_` dispatch |
 | `display` | RGB565 framebuffer with dirty tracking, CJK text and blitting |
 | `input` | Feature-phone keypad model (`VxpKey`) |
-| `virtual_keypad` | Phone-shaped 3x7 keypad dock shared by both frontends: layout, hit testing, RGB565 drawing |
+| `virtual_keypad` | Phone-shaped keypad (3x7 dock or 3x4 side rails) shared by both frontends: layout, hit testing, RGB565 drawing |
 | `vfs` | Guest file system with case-insensitive, slash-normalized paths and host persistence |
 | `vsprintf` | C-style formatted string engine for guest `vm_vsprintf` |
 | `save_state` | Versioned, CRC-checked, content-bound machine snapshots (bincode + LZ4) |
@@ -121,12 +121,12 @@ is UCS-2. See [VXP Package Format](Vxp-Format.md) for the on-disk layouts.
   `--trace`, and `--screenshot-frames`/`--screenshot` with `--press` and
   `--tap` schedules) drive deterministic package inspection and corpus
   captures. Guest files persist via `--persist-dir`. `--virtual-keypad`
-  adds the keypad dock below the screen.
+  adds the keypad around the screen.
 - **Libretro** (`crates/vxpemu-libretro`): implements the libretro 1 ABI
   surface and maps RetroPad buttons, analog sticks and the L3 number layer
   onto the phone keypad, alongside matching direct keyboard input; the pointer
   device drives guest pen input and, with the Virtual Phone Keypad core
-  option, the on-screen keypad dock. Both frontends use display dimensions
+  option, the on-screen keypad. Both frontends use display dimensions
   declared in the package path when available. The staticlib target also
   feeds the EmulatorJS/WASM build.
 

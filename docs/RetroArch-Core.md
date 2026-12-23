@@ -95,10 +95,15 @@ phone screen, which touch-only titles rely on.
 ### Virtual Phone Keypad
 
 When enabled, the core presents the guest screen with a phone-style keypad
-around it: soft keys, the d-pad, OK, digits 0–9, and `*`/`#`. A portrait
-screen uses a 3x7 dock below the game; a landscape screen uses two 3x4 side
-rails flanking the centred guest (soft keys, d-pad and OK on the left, the
-T9 digits plus `*`/`#` on the right), each vertically centred. The presented
+around it: soft keys, the d-pad, OK, digits 0–9, and `*`/`#`. A portrait host
+uses a 3x7 dock below the game; a landscape host uses two 3x4 side rails
+flanking the centred guest (soft keys, d-pad and OK on the left, the T9
+digits plus `*`/`#` on the right), each vertically centred. The layout
+follows the host display orientation reported by the frontend through the
+private environment command `RETRO_ENVIRONMENT_GET_HOST_ORIENTATION`
+(`0x20001`); without that report the core falls back to the guest screen
+orientation. The two outer cells of the down row render decorative green
+answer and red hang-up handset keys that emit no guest key. The presented
 frame grows to fit the keypad area; the core reports the geometry change so
 RetroArch resizes instead of stretching the old viewport.
 
