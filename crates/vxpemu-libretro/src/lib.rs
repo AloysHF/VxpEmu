@@ -1171,7 +1171,11 @@ mod tests {
                 );
                 assert_eq!(
                     target,
-                    PointerTarget::Key(button.key),
+                    if button.decorative {
+                        PointerTarget::None
+                    } else {
+                        PointerTarget::Key(button.key)
+                    },
                     "row {row} column {column}"
                 );
             }
