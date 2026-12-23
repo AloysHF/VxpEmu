@@ -70,7 +70,7 @@ VxpEmu uses the `vxpemu` command, crates and libretro core identifiers.
   including the executable path used by file-based resource loaders
 - **Standalone frontend** — the `vxpemu` binary opens a scaled minifb window
   (`--scale`), maps host keys onto the phone keypad, rebinds any guest key
-  with `--remap GUEST_KEY:KEY`, and can draw an optional virtual keypad dock
+  with `--remap GUEST_KEY:KEY`, and can draw an optional virtual keypad
   (`--virtual-keypad`); it also offers headless inspection, frame statistics,
   CPU traces, and PNG capture
 - **Guest file persistence** — `--persist-dir` loads save files at boot and
@@ -81,7 +81,7 @@ VxpEmu uses the `vxpemu` command, crates and libretro core identifiers.
 - **Libretro core** — loads content, dispatches the unified RetroPad layout
   (including analog sticks and the L3 number layer) and the matching direct
   keyboard input (`RETRO_DEVICE_KEYBOARD`), presents the guest framebuffer
-  (optionally with a virtual phone keypad dock), and supports content-bound
+  (optionally with a virtual phone keypad), and supports content-bound
   save states (bincode + LZ4 + CRC32)
 
 ### Planned (Roadmap)
@@ -112,9 +112,9 @@ as the number-layer modifier (see
 The left mouse button controls the guest pen. Press Escape to quit. Use
 `--screen WIDTHxHEIGHT` to select the device panel explicitly.
 
-`--virtual-keypad` draws an on-screen phone keypad below the guest screen;
-click or drag on it to press keys while the guest screen keeps its pen
-input.
+`--virtual-keypad` draws an on-screen phone keypad around the guest screen
+(a 3x7 dock below in portrait, or two 3x4 side rails in landscape); click or
+drag on it to press keys while the guest screen keeps its pen input.
 
 Use `--persist-dir DIR` to keep guest-created files on disk across runs
 (save data loads back at boot); the RetroArch core persists under the

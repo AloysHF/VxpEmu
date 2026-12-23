@@ -89,17 +89,23 @@ screen coordinates.
 
 ### Virtual keypad
 
-`--virtual-keypad` draws a phone-style keypad dock below the guest screen:
+`--virtual-keypad` draws a phone-style keypad around the guest screen:
 
 ```bash
 vxpemu path/to/app.vxp --virtual-keypad
 ```
 
-The dock holds the soft keys, d-pad, OK, digits 0–9, and `*`/`#`. Click or
-drag on it with the left mouse button; the pressed key stays held until the
-pointer is released or dragged off the button. Pressing above the dock still
-sends pen events to the guest screen. The window grows by the dock height,
-and `--screenshot` captures the screen and dock together.
+The layout follows the guest screen orientation. A portrait screen keeps a
+3x7 dock below the game; a landscape screen splits the keys into two 3x4 side
+rails flanking the centred guest — soft keys, d-pad and OK on the left, the
+T9 digits plus `*`/`#` on the right — with each rail vertically centred. The
+keys cover the soft keys, d-pad, OK, digits 0–9, and `*`/`#`, plus decorative
+green answer and red hang-up handset keys in the two outer cells of the down
+row that emit no guest key. Click or drag on them with the left mouse button;
+the pressed key stays held until the pointer is released or dragged off the
+button. Pressing on the guest screen still sends pen events to the guest.
+The window grows to fit the keypad area, and `--screenshot` captures the
+screen and keypad together.
 
 ## Package inspection
 
