@@ -34,10 +34,28 @@ pub struct KeypadButton {
     pub key: VxpKey,
     /// Short ASCII label drawn on the button.
     pub label: &'static str,
+    /// Decorative keys render like any other key but never emit a guest key.
+    pub decorative: bool,
 }
 
+const LABEL_ANSWER: &str = "A";
+const LABEL_HANGUP: &str = "H";
+
 const fn button(key: VxpKey, label: &'static str) -> Option<KeypadButton> {
-    Some(KeypadButton { key, label })
+    Some(KeypadButton {
+        key,
+        label,
+        decorative: false,
+    })
+}
+
+/// A phone handset key that renders for visual parity but emits no guest key.
+const fn ornament(label: &'static str) -> Option<KeypadButton> {
+    Some(KeypadButton {
+        key: VxpKey::Ok,
+        label,
+        decorative: true,
+    })
 }
 
 /// Empty cell in the grid. The down row keeps its two unused cells empty, so
@@ -56,7 +74,11 @@ pub const BUTTONS: [[Option<KeypadButton>; COLUMNS]; ROWS] = [
         button(VxpKey::Ok, "OK"),
         button(VxpKey::Right, ">"),
     ],
-    [EMPTY, button(VxpKey::Down, "v"), EMPTY],
+    [
+        ornament(LABEL_ANSWER),
+        button(VxpKey::Down, "v"),
+        ornament(LABEL_HANGUP),
+    ],
     [
         button(VxpKey::N(1), "1"),
         button(VxpKey::N(2), "2"),
@@ -98,7 +120,11 @@ const LANDSCAPE_LEFT: [[Option<KeypadButton>; LANDSCAPE_COLUMNS]; LANDSCAPE_ROWS
         button(VxpKey::Ok, "OK"),
         button(VxpKey::Right, ">"),
     ],
-    [EMPTY, button(VxpKey::Down, "v"), EMPTY],
+    [
+        ornament(LABEL_ANSWER),
+        button(VxpKey::Down, "v"),
+        ornament(LABEL_HANGUP),
+    ],
     [EMPTY, EMPTY, EMPTY],
 ];
 
@@ -136,10 +162,11 @@ fn rail_used_rows(rail: &[[Option<KeypadButton>; LANDSCAPE_COLUMNS]; LANDSCAPE_R
 
 /// Every guest key the keypad can press.
 pub fn keys() -> impl Iterator<Item = VxpKey> {
-    BUTTONS
-        .iter()
-        .flatten()
-        .filter_map(|slot| slot.as_ref().map(|button| button.key))
+    BUTTONS.iter().flatten().filter_map(|slot| {
+        slot.as_ref()
+            .filter(|button| !button.decorative)
+            .map(|button| button.key)
+    })
 }
 
 /// Tracks which keypad button the pointer is currently holding.
@@ -231,6 +258,11 @@ const COLOR_WHITE: u16 = rgb565(0xFF_FF_FF);
 /// Tuned surface color: divider.
 const COLOR_DIVIDER: u16 = rgb565(0x1B_26_36);
 
+const COLOR_LABEL_ANSWER: u16 = rgb565(0x6E_F0_7A);
+const COLOR_ANSWER_PRESSED: u16 = rgb565(0x36_D0_4A);
+const COLOR_LABEL_HANGUP: u16 = rgb565(0xFF_82_88);
+const COLOR_HANGUP_PRESSED: u16 = rgb565(0xE8_4A_5C);
+
 /// How one button is painted when idle and while held.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct ChipStyle {
@@ -243,15 +275,19 @@ struct ChipStyle {
 }
 
 /// Resolve the accent group for a guest key.
-fn style(key: VxpKey) -> ChipStyle {
-    let (label, pressed) = match key {
-        VxpKey::Lsk | VxpKey::Rsk => (COLOR_LABEL_SOFT, COLOR_SOFT_PRESSED),
-        VxpKey::Ok => (COLOR_LABEL_OK, COLOR_OK_PRESSED),
-        VxpKey::Up | VxpKey::Down | VxpKey::Left | VxpKey::Right => {
-            (COLOR_LABEL_DPAD, COLOR_DPAD_PRESSED)
-        }
-        VxpKey::Star | VxpKey::Pound => (COLOR_LABEL_SYMBOL, COLOR_SYMBOL_PRESSED),
-        VxpKey::N(_) => (COLOR_LABEL_DIGIT, COLOR_DIGIT_PRESSED),
+fn style(button: &KeypadButton) -> ChipStyle {
+    let (label, pressed) = match button.label {
+        LABEL_ANSWER => (COLOR_LABEL_ANSWER, COLOR_ANSWER_PRESSED),
+        LABEL_HANGUP => (COLOR_LABEL_HANGUP, COLOR_HANGUP_PRESSED),
+        _ => match button.key {
+            VxpKey::Lsk | VxpKey::Rsk => (COLOR_LABEL_SOFT, COLOR_SOFT_PRESSED),
+            VxpKey::Ok => (COLOR_LABEL_OK, COLOR_OK_PRESSED),
+            VxpKey::Up | VxpKey::Down | VxpKey::Left | VxpKey::Right => {
+                (COLOR_LABEL_DPAD, COLOR_DPAD_PRESSED)
+            }
+            VxpKey::Star | VxpKey::Pound => (COLOR_LABEL_SYMBOL, COLOR_SYMBOL_PRESSED),
+            VxpKey::N(_) => (COLOR_LABEL_DIGIT, COLOR_DIGIT_PRESSED),
+        },
     };
     // Digits keep a light label on their lit face; the tinted function keys
     // need dark ink to stay legible.
@@ -584,7 +620,7 @@ impl Layout {
                     .button_rect(row, column)
                     .is_some_and(|rect| rect.contains(x, y))
                 {
-                    return Some(*button);
+                    return (!button.decorative).then_some(*button);
                 }
             }
         }
@@ -602,7 +638,7 @@ impl Layout {
                     .landscape_left_rect(row, column)
                     .is_some_and(|rect| rect.contains(x, y))
                 {
-                    return Some(*button);
+                    return (!button.decorative).then_some(*button);
                 }
             }
         }
@@ -615,7 +651,7 @@ impl Layout {
                     .landscape_right_rect(row, column)
                     .is_some_and(|rect| rect.contains(x, y))
                 {
-                    return Some(*button);
+                    return (!button.decorative).then_some(*button);
                 }
             }
         }
@@ -792,8 +828,8 @@ fn draw_portrait(
                 height,
                 rect,
                 button.label,
-                held == Some(button.key),
-                style(button.key),
+                !button.decorative && held == Some(button.key),
+                style(button),
             );
         }
     }
@@ -865,8 +901,8 @@ fn draw_landscape(
                 height,
                 rect,
                 button.label,
-                held == Some(button.key),
-                style(button.key),
+                !button.decorative && held == Some(button.key),
+                style(button),
             );
         }
     }
@@ -884,8 +920,8 @@ fn draw_landscape(
                 height,
                 rect,
                 button.label,
-                held == Some(button.key),
-                style(button.key),
+                !button.decorative && held == Some(button.key),
+                style(button),
             );
         }
     }
@@ -1286,6 +1322,43 @@ fn draw_text(
 }
 
 /// Draw the label, stacking a digit and its T9 caption when applicable.
+/// Draw a curved handset arc: a smile for answer, a frown for hang-up.
+#[allow(clippy::too_many_arguments)]
+fn draw_handset(buffer: &mut [u16], width: i32, height: i32, rect: Rect, hangup: bool, color: u16) {
+    const ANSWER: [u8; 7] = [
+        0b0000000, 0b1100011, 0b1100011, 0b0110110, 0b0011100, 0b0000000, 0b0000000,
+    ];
+    const HANGUP: [u8; 7] = [
+        0b0000000, 0b0000000, 0b0011100, 0b0110110, 0b1100011, 0b1100011, 0b0000000,
+    ];
+    const W: i32 = 7;
+    const H: i32 = 7;
+    let scale = ((rect.height - 6) / H)
+        .min((rect.width - 8) / W)
+        .clamp(1, 4);
+    let total_w = W * scale;
+    let total_h = H * scale;
+    let origin_x = rect.x + (rect.width - total_w) / 2;
+    let origin_y = rect.y + (rect.height - total_h) / 2;
+    let bitmap = if hangup { &HANGUP } else { &ANSWER };
+    for row in 0..H {
+        for column in 0..W {
+            if bitmap[row as usize] & (1 << (W - 1 - column)) != 0 {
+                fill_rect(
+                    buffer,
+                    width,
+                    height,
+                    origin_x + column * scale,
+                    origin_y + row * scale,
+                    scale,
+                    scale,
+                    color,
+                );
+            }
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn draw_key_label(
     buffer: &mut [u16],
@@ -1301,6 +1374,10 @@ fn draw_key_label(
         y: rect.y + drop,
         ..rect
     };
+    if label == LABEL_ANSWER || label == LABEL_HANGUP {
+        draw_handset(buffer, width, height, rect, label == LABEL_HANGUP, color);
+        return;
+    }
     let stack = is_t9_key(label);
     let caption_text = caption(label);
     if stack {
@@ -1494,6 +1571,9 @@ mod tests {
                 let Some(button) = button else {
                     continue;
                 };
+                if button.decorative {
+                    continue;
+                }
                 let rect = layout.button_rect(row, column).unwrap();
                 let hit = layout
                     .button_at(rect.x + rect.width / 2, rect.y + rect.height / 2)
@@ -1577,23 +1657,32 @@ mod tests {
     }
 
     #[test]
-    fn empty_down_row_cells_stay_panel_colored() {
+    fn answer_and_hangup_keys_render_without_emitting_guests() {
         let canvas = Layout::canvas_height(240, 320);
         let mut frame = vec![0; 240 * canvas as usize];
         draw(&mut frame, 240, canvas, 240, 320, None);
         let layout = Layout::new(240, 320);
-        for column in [0, 2] {
-            let cell = layout.button_rect(2, column).unwrap();
-            for y in cell.y..cell.y + cell.height {
-                for x in cell.x..cell.x + cell.width {
-                    assert_eq!(
-                        frame[y as usize * 240 + x as usize],
-                        COLOR_PANEL,
-                        "empty cell {column} painted at {x},{y}"
-                    );
-                }
-            }
-        }
+        let answer = layout.button_rect(2, 0).unwrap();
+        let hangup = layout.button_rect(2, 2).unwrap();
+        let region_has = |rect: Rect, color| -> bool {
+            (rect.y..rect.y + rect.height).any(|y| {
+                (rect.x..rect.x + rect.width).any(|x| frame[y as usize * 240 + x as usize] == color)
+            })
+        };
+        assert!(
+            region_has(answer, COLOR_LABEL_ANSWER),
+            "answer glyph missing"
+        );
+        assert!(
+            region_has(hangup, COLOR_LABEL_HANGUP),
+            "hang-up glyph missing"
+        );
+        // Decorative cells are never hit-testable (Zmaee's answer is its real
+        // call key; the hang-up cell stays decorative on every core).
+        assert_eq!(
+            layout.button_at(hangup.x + hangup.width / 2, hangup.y + hangup.height / 2),
+            None
+        );
     }
 
     #[test]
@@ -1658,6 +1747,9 @@ mod tests {
                     let Some(button) = button else {
                         continue;
                     };
+                    if button.decorative {
+                        continue;
+                    }
                     let rect = layout.landscape_left_rect(row, column).unwrap();
                     let hit = layout
                         .button_at(rect.x + rect.width / 2, rect.y + rect.height / 2)
@@ -1670,6 +1762,9 @@ mod tests {
                     let Some(button) = button else {
                         continue;
                     };
+                    if button.decorative {
+                        continue;
+                    }
                     let rect = layout.landscape_right_rect(row, column).unwrap();
                     let hit = layout
                         .button_at(rect.x + rect.width / 2, rect.y + rect.height / 2)
