@@ -682,7 +682,7 @@ jobs:
           # HAVE_VITAGLES=1 is the piglet path RetroArch's own CI builds.
           cp target/armv7-sony-vita-newlibeabihf/release/libvxpemu.a \
             retroarch/libretro_vita.a
-          make -C retroarch -f Makefile.vita HAVE_VITAGLES=1 -j"$(nproc)"
+          make -C retroarch -f Makefile.vita HAVE_VITAGLES=1 VITA_TITLE_ID=VXPE00001 VITA_TITLE_NAME="VxpEmu RetroArch" -j"$(nproc)"
           ls -la retroarch/retroarch_vita.vpk
 
       - name: Stage libretro core
@@ -829,7 +829,7 @@ jobs:
             ### PlayStation Vita libretro core
             - `vxpemu-vita-libretro.tar.gz` contains
               `vxpemu_libretro.vpk`, RetroArch with the core statically
-              linked (TITLE_ID `RETROARCH`), plus `vxpemu_libretro.info`.
+              linked (TITLE_ID `VXPE00001`), plus `vxpemu_libretro.info`.
               Install the VPK with VitaShell.
             ### Browser (EmulatorJS)
             - `vxpemu-emulatorjs.zip` contains the wasm core bundles and
