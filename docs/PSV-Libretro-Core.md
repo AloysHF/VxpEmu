@@ -27,17 +27,18 @@ gives the C cores, for the buildbot's own packaging pipeline.
 2. Download `vxpemu_libretro.vpk` from the
    [Releases](https://github.com/AloysHF/VxpEmu/releases) page, copy it to the
    memory card and install it with VitaShell.
-3. Put the game files under `ux0:data/vxp/` (one subfolder per game when a title
+3. Put the game files under `ux0:retrovita/roms/vxpemu/` (one subfolder per game when a title
    needs several files, e.g. a disc image and its cue sheet). Supported
    extensions: `vxp|axf`. Launching RetroArch once also creates the
    folder.
 4. Start RetroArch from the LiveArea bubble. On every startup it ensures the
    needed settings in `ux0:data/retroarch/retroarch.cfg`
    (`video_driver = "gl"`, `always_reload_core_on_run_content = "false"`,
-   `libretro_path = "builtin"`), creates
-   `ux0:data/retroarch/retroarch-salamander.cfg`, and scans `ux0:data/vxp/` into
-   the playlist `ux0:data/retroarch/playlists/vxp.lpl`.
-5. Open **Playlists -> vxp** and choose a game, or use **Load Content**
+   `libretro_path = "builtin"`, `system_directory = "ux0:/retrovita/bios"`),
+   creates
+   `ux0:data/retroarch/retroarch-salamander.cfg`, and scans `ux0:retrovita/roms/vxpemu/` into
+   the playlist `ux0:data/retroarch/playlists/vxpemu.lpl`.
+5. Open **Playlists -> vxpemu** and choose a game, or use **Load Content**
    to browse to the game file directly; the built-in core is used
    automatically.
 
@@ -45,7 +46,7 @@ The VPK's TITLE_ID is `VXPE00001`, so it can be installed alongside the other
 emulator VPKs without replacing them. A single multi-core VPK (salamander
 launcher) is future work, not what these builds produce today.
 
-To add more games later, copy them into `ux0:data/vxp/` and restart RetroArch: the
+To add more games later, copy them into `ux0:retrovita/roms/vxpemu/` and restart RetroArch: the
 startup scan refreshes the playlist automatically, with no config file or
 playlist JSON to edit.
 
@@ -130,10 +131,10 @@ git clone --branch psv-static-core --depth 1 https://github.com/AloysHF/RetroArc
 cp target/armv7-sony-vita-newlibeabihf/release/libvxpemu.a \
   retroarch/libretro_vita.a
 cat > retroarch/psv_core_setup.h <<'EOF'
-#define PSV_CORE_GAME_DIR "ux0:/data/vxp"
+#define PSV_CORE_GAME_DIR "ux0:/retrovita/roms/vxpemu"
 #define PSV_CORE_GAME_EXTENSIONS "vxp|axf"
 #define PSV_CORE_NAME "VxpEmu"
-#define PSV_CORE_PLAYLIST_FILE "vxp.lpl"
+#define PSV_CORE_PLAYLIST_FILE "vxpemu.lpl"
 EOF
 cp res/logo_psv.png retroarch/pkg/vita/assets/ICON0.PNG
 make -C retroarch -f Makefile.vita HAVE_VITAGLES=1 VITA_TITLE_ID=VXPE00001 VITA_TITLE_NAME="VxpEmu RetroArch" -j"$(nproc)"
