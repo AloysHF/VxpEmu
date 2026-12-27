@@ -1,14 +1,29 @@
 # Architecture
 
-VxpEmu is a Rust workspace with a platform-independent core and two frontends.
+VxpEmu uses the `vxpemu` command, crates and libretro core identifiers. It is a
+Rust workspace with a platform-independent core and two frontends.
 
 ## Crate layout
 
 ```
 crates/
-  vxpemu-core/       Platform-independent emulator core
-  vxpemu/            Standalone desktop frontend (minifb window + headless modes)
-  vxpemu-libretro/   Libretro core for RetroArch (cdylib named `vxpemu`)
+├── vxpemu-core/       Platform-independent emulator core (library)
+│   └── src/
+│       ├── format.rs      Package detection, inflate, compressed layout
+│       ├── tags.rs        VDE10 tag block + UCS-2/GB18030 decoding
+│       ├── loader.rs      ELF32/ARM header, PT_LOAD, dynamic relocations
+│       ├── memory.rs      Flat little-endian guest address space
+│       ├── cpu.rs         ARMv5TE ARM/Thumb interpreter
+│       ├── api.rs         vm_get_sym_entry symbol slots
+│       ├── emulator.rs    VxpMachine: boot, event loop, vm_ dispatch
+│       ├── display.rs     RGB565 framebuffer, text, blitting
+│       ├── input.rs       Feature-phone keypad model
+│       ├── vfs.rs         Guest file system + host persistence
+│       ├── vsprintf.rs    C-style guest string formatting
+│       ├── save_state.rs  Versioned, CRC-checked machine snapshots
+│       └── error.rs       Shared thiserror enum
+├── vxpemu/            Standalone desktop frontend (headless modes)
+└── vxpemu-libretro/    Libretro core (cdylib named `vxpemu`)
 ```
 
 The workspace `default-members` is set to the libretro core so the libretro
@@ -143,3 +158,13 @@ is UCS-2. See [VXP Package Format](Vxp-Format.md) for the on-disk layouts.
 - Compatibility verification uses the deterministic headless capture
   pipeline (`scripts/batch-screenshots.ps1`) against the local corpus;
   see [Game Compatibility](Game-Compatibility.md) for the criteria
+
+## Roadmap
+
+- **Broader `vm_` surface** — remaining graphics, resource, and device APIs
+- **Remaining Thumb coverage** — encodings seen after the first ET_DYN
+  bring-up pass still stop with typed halts
+- **Package compatibility** — remaining boot, runtime, and display issues
+  across both generations
+- **Audio** — the `vm_` audio bridge and MIDI/PCM playback (no samples yet)
+- **Network services** — the platform's online features
