@@ -1,4 +1,4 @@
-# VxpEmu — A VRE/MRE (.vxp) application emulator written in Rust
+# VxpEmu — 沃勤 VRE / 联发科 MRE（.vxp）功能机应用模拟器（A VRE/MRE application emulator written in Rust）
 
 <p align="center">
   <img src="res/logo-banner.png" alt="VxpEmu" width="600">
@@ -16,7 +16,7 @@
   <a href="https://qm.qq.com/q/LAO7DKAWUC"><img src="https://img.shields.io/badge/QQ%E7%BE%A4-Join%20Us-12B7F5?logo=tencent-qq&logoColor=white" alt="QQ Group"></a>
 </p>
 
-VxpEmu is a Rust emulator for the VRE and MRE application platforms — the
+VxpEmu is a Rust emulator for the 沃勤 (Vogins) VRE and 联发科 (MediaTek) MRE application platforms — the
 download-and-run application ecosystem operated by Vogins and MediaTek on
 MTK-based feature phones from 2009 through the early 2020s. Applications
 ship as `.vxp` packages containing position-independent ARM machine code
