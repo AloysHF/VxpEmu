@@ -33,7 +33,7 @@ minifb = "0.29"           # Window creation and pixel rendering (standalone)
 gilrs = "0.11"            # Physical gamepad polling (standalone)
 serde = { version = "1", features = ["derive"] }  # Save-state machine snapshots
 bincode = "1"             # Compact save-state binary encoding
-lz4_flex = "0.14"         # Save-state payload compression
+lz4_flex = "1.0"         # Save-state payload compression
 crc32fast = "1"           # Save-state integrity checks
 
 [profile.release]
