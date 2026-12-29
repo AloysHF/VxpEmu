@@ -34,7 +34,7 @@ pub fn encode_machine(machine: &VxpMachine, output: &mut [u8]) -> Result<(), Vxp
             "save-state snapshot too large".to_string(),
         ));
     }
-    let payload = lz4_flex::compress(&decoded);
+    let payload = lz4_flex::block::compress(&decoded);
     if payload.len() > output.len().saturating_sub(HEADER_SIZE) {
         return Err(VxpError::SaveState(
             "save-state buffer too small".to_string(),
@@ -93,7 +93,7 @@ pub fn decode_machine(input: &[u8], expected_content_crc32: u32) -> Result<VxpMa
             "save-state checksum mismatch".to_string(),
         ));
     }
-    let mut decoded = lz4_flex::decompress(payload, MAX_DECODED_SIZE)
+    let mut decoded = lz4_flex::block::decompress(payload, MAX_DECODED_SIZE)
         .map_err(|_| VxpError::SaveState("save-state decompress failed".to_string()))?;
     // Bincode encodes None as zero for the trailing fields absent in older states.
     decoded.extend_from_slice(match version {
@@ -161,7 +161,7 @@ mod tests {
             (VERSION_BEFORE_FILE_SELECTOR, 3),
             (VERSION_BEFORE_TEXT_CLIP, 1),
         ] {
-            let payload = lz4_flex::compress(&layout[..layout.len() - missing_bytes]);
+            let payload = lz4_flex::block::compress(&layout[..layout.len() - missing_bytes]);
             let mut state = MAGIC.to_vec();
             state.extend_from_slice(&version.to_le_bytes());
             state.extend_from_slice(&crc.to_le_bytes());
