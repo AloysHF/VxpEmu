@@ -16,6 +16,7 @@ use vxpemu_core::virtual_keypad::{self, KeypadHold, Layout};
 
 mod gamepad;
 mod input;
+mod launcher;
 use input::{KeyboardMapper, RemapSpec};
 use vxpemu_core::{read_package_info, VxpKey, VxpMachine, FRAME_RATE};
 
@@ -319,6 +320,16 @@ fn run_window(
 }
 
 fn main() -> Result<()> {
+    // Bare executable (for example a Windows double-click) opens the shared
+    // launcher instead of printing a CLI error into a console that vanishes.
+    // Any argument keeps the existing command-line behaviour unchanged.
+    if std::env::args_os().len() == 1 {
+        return launcher::run();
+    }
+    run_cli()
+}
+
+fn run_cli() -> Result<()> {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
     let args = Args::parse();
 

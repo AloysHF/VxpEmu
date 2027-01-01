@@ -15,6 +15,40 @@ libraries required by `minifb` (X11/ALSA on Linux). The libretro core does
 not pull these in, which is why the workspace `default-members` points at
 the core for cross-compilation.
 
+## GUI launcher
+
+Starting `vxpemu` with **no arguments** opens a launcher window instead of
+printing a CLI error. It lets you pick a `.vxp`/`.axf` application package,
+shows the equivalent command line (`vxpemu.exe …`) live as you edit the form,
+and spawns the same executable with explicit CLI arguments. Dropping a file
+sets the package, and a copy button puts the equivalent command line on the
+clipboard.
+
+An optional extra-arguments field appends additional CLI flags (for example
+`--scale 3`) to both the preview and the launched process. The `添加参数` list
+is generated from the real `vxpemu` CLI definition, so every available option
+is listed with its Chinese description, value placeholder and default;
+clicking an entry inserts it. Typing `--` shows matching completions, and the
+field checks the input live: unknown options, missing values, duplicates and
+stray positional arguments are reported and block launching until fixed.
+
+The emulator has no firmware or system directory, so the launcher hides the
+system-directory controls.
+
+Passing **any** argument — including `--help`, `--version`, a package path,
+or a headless flag — bypasses the launcher and keeps the command-line
+behaviour described below. The launcher remembers the last package and recent
+packages in the platform config directory (`%APPDATA%\vxpemu` on Windows,
+`~/Library/Application Support/vxpemu` on macOS, `$XDG_CONFIG_HOME/vxpemu` or
+`~/.config/vxpemu` on Linux). Child output goes to
+`%TEMP%\vxpemu-last-launch.log` and its tail is shown if the emulator exits
+with an error. When started by double-click on Windows, the short-lived
+console window is hidden; a terminal you opened yourself stays open.
+
+The launcher UI lives in the shared [`emu-shell`](https://github.com/AloysHF/emu-shell)
+crate so future emulator projects can reuse the same shell instead of copying
+the window code.
+
 ## Interactive window
 
 ```bash
